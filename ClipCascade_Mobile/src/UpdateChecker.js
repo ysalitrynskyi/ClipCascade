@@ -5,10 +5,12 @@ import {APP_VERSION} from './AppVersion';
 
 export const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 const RETRY_INTERVAL = 60 * 60 * 1000;
+// Preference check interval while update notifications are turned off.
+const DISABLED_RECHECK_INTERVAL = 60 * 1000;
 const VERSION_URL =
-  'https://raw.githubusercontent.com/Sathvik-Rao/ClipCascade/main/version.json';
+  'https://raw.githubusercontent.com/ysalitrynskyi/ClipCascade/main/version.json';
 export const RELEASE_URL =
-  'https://github.com/Sathvik-Rao/ClipCascade/releases/latest';
+  'https://github.com/ysalitrynskyi/ClipCascade/releases';
 export const UPDATE_NOTIFICATION_ID = 'ClipCascade_Update';
 
 export const parseVersion = value => {
@@ -121,6 +123,17 @@ export const checkForUpdates = ({force = false} = {}) => {
     return Promise.resolve(status);
   }
   inFlight = (async () => {
+    // With update notifications turned off, nothing is requested at all.
+    let enabled = false;
+    try {
+      enabled = (await getDataFromAsyncStorage('update_notifications')) !== 'false';
+    } catch {
+      // An unreadable preference is treated as off.
+    }
+    if (!enabled) {
+      nextCheckAt = Date.now() + DISABLED_RECHECK_INTERVAL;
+      return status;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
