@@ -853,7 +853,7 @@ Defines the STOMP broker password for external message handling.
   <td>
     Maximum number of global WebSocket connections allowed.
     <br><br>
-    <strong>Supported Mode:</strong> Only applies when <code>CC_P2P_ENABLED</code> is <code>true</code>.
+    <strong>Supported Mode:</strong> P2P and P2S. In P2S mode a connection over the limit is refused at STOMP CONNECT, and each connection may hold one clipboard subscription.
     <br><br>
     <strong>Note:</strong><br>
     - This value represents the total number of active WebSocket connections allowed across all users.<br>
@@ -868,7 +868,7 @@ Defines the STOMP broker password for external message handling.
   <td>
     Maximum number of WebSocket connections allowed per user.
     <br><br>
-    <strong>Supported Mode:</strong> Only applies when <code>CC_P2P_ENABLED</code> is <code>true</code>.
+    <strong>Supported Mode:</strong> P2P and P2S. In P2S mode a connection over the limit is refused at STOMP CONNECT, and each connection may hold one clipboard subscription.
     <br><br>
     <strong>Note:</strong><br>
     - This value limits how many simultaneous WebSocket connections a single user can have.<br>
@@ -894,7 +894,7 @@ Defines the STOMP broker password for external message handling.
   <td>
     Limits P2P signaling messages per WebSocket session per second. Short bursts up to the limit are allowed; excess messages are dropped. Applies only in P2P mode. Values of <code>0</code> or less disable the limiter.
   </td>
-  <td>-1</td>
+  <td>50</td>
 </tr>
 
 <!-- 37 -->
