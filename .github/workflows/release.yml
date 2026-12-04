@@ -65,6 +65,11 @@ jobs:
         working-directory: ClipCascade_Mobile/src
         run: npm ci
       - uses: android-actions/setup-android@v3
+        # The action's default list still includes the legacy "tools" package,
+        # which the SDK repository no longer serves, so sdkmanager exits 1.
+        # Gradle fetches the platform and build-tools it needs on its own.
+        with:
+          packages: platform-tools
       - name: Provide gradle.properties
         working-directory: ClipCascade_Mobile/src/android
         run: cp gradle.properties.example gradle.properties
