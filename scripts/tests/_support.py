@@ -19,7 +19,7 @@ def load(name: str):
     return module
 
 
-def run(script: str, *args: str) -> subprocess.CompletedProcess:
+def run(script: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True
+        [sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True, env=env
     )

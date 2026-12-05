@@ -1,4 +1,4 @@
-"""Tests for the release scripts: scripts/check-release-tag.py.
+"""Tests for the release scripts: scripts/check-release-tag.py and scripts/release-notes.py.
 
 Run from the repository root:
   python3 -m unittest discover -s scripts/tests -v
@@ -7,7 +7,9 @@ Run from the repository root:
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,6 +88,87 @@ class ReleaseTagTest(unittest.TestCase):
         self.assertEqual(
             run("check-release-tag.py", "--version-file", str(path), "--", "v3.5.1-hardened.2").returncode, 0
         )
+
+
+class ReleaseNotesTest(unittest.TestCase):
+    ALL = [
+        "ClipCascade-Server-JRE_21.jar",
+        "ClipCascade.apk",
+        "ClipCascade.exe",
+        "ClipCascade-macOS-arm64.zip",
+        "ClipCascade_Linux.tar.xz",
+        "SHA256SUMS",
+    ]
+    REPO = "ysalitrynskyi/ClipCascade"
+    RUN = "https://github.com/ysalitrynskyi/ClipCascade/actions/runs/1"
+
+    def setUp(self):
+        self.tool = load("release-notes")
+
+    def notes(self, files, message="", results=None):
+        return self.tool.build_notes("v3.5.1-hardened.2", files, message, results or {}, self.REPO, self.RUN)
+
+    def test_complete_release_has_no_missing_section(self):
+        notes = self.notes(self.ALL)
+        self.assertNotIn("Missing from this release", notes)
+        self.assertNotIn("debug-signed", notes)
+        self.assertIn("docker pull ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
+        self.assertIn("gh attestation verify oci://ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
+
+    def test_missing_files_are_listed_with_the_job_result(self):
+        files = ["ClipCascade-Server-JRE_21.jar", "ClipCascade-macOS-arm64.zip", "SHA256SUMS"]
+        notes = self.notes(files, results={"android": "failure", "desktop": "failure",
+                                           "desktop-source": "cancelled"})
+        self.assertIn("**Missing from this release:**", notes)
+        self.assertIn("- Android APK — the `android` job failed.", notes)
+        self.assertIn("- Windows desktop app — the `desktop` job failed.", notes)
+        self.assertIn("- Linux desktop source archive — the `desktop-source` job was cancelled.", notes)
+        self.assertNotIn("macOS desktop app (Apple silicon) —", notes)
+        self.assertIn(self.RUN, notes)
+
+    def test_debug_apk_is_labelled(self):
+        files = [name for name in self.ALL if name != "ClipCascade.apk"] + ["ClipCascade-debug.apk"]
+        notes = self.notes(files)
+        self.assertIn("**debug-signed**", notes)
+        self.assertNotIn("Missing from this release", notes)
+
+    def test_tag_message_comes_first(self):
+        notes = self.notes(self.ALL, message="ClipCascade 3.5.1, hardened.2\n\nWhat changed.")
+        self.assertTrue(notes.startswith("ClipCascade 3.5.1, hardened.2\n\nWhat changed.\n\n"))
+
+    def test_reads_an_annotated_tag_message_and_ignores_a_lightweight_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-C", tmp, "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "commit message"], check=True)
+            subprocess.run(git + ["tag", "-a", "v1.0.0", "-m", "Subject line\n\nBody line."], check=True)
+            subprocess.run(git + ["tag", "v1.0.1"], check=True)
+            self.assertEqual(self.tool.tag_message(Path(tmp), "v1.0.0"), "Subject line\n\nBody line.")
+            self.assertEqual(self.tool.tag_message(Path(tmp), "v1.0.1"), "")
+
+    def test_command_line_as_the_release_job_runs_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            for name in ("ClipCascade-Server-JRE_21.jar", "ClipCascade-debug.apk", "SHA256SUMS"):
+                Path(dist, name).write_bytes(b"x")
+            output = Path(tmp, "notes.md")
+            env = dict(os.environ, GITHUB_REPOSITORY="Owner/ClipCascade",
+                       GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="42")
+            result = run(
+                "release-notes.py", "--tag", "v3.5.1-hardened.2", "--dist", str(dist),
+                "--result", "server=success", "--result", "android=success",
+                "--result", "desktop=failure", "--result", "desktop-source=skipped",
+                "--output", str(output), env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            notes = output.read_text(encoding="utf-8")
+            self.assertIn("- Windows desktop app — the `desktop` job failed.", notes)
+            self.assertIn("- macOS desktop app (Apple silicon) — the `desktop` job failed.", notes)
+            self.assertIn("- Linux desktop source archive — the `desktop-source` job did not run.", notes)
+            self.assertIn("https://github.com/Owner/ClipCascade/actions/runs/42", notes)
+            self.assertIn("docker pull ghcr.io/owner/clipcascade:v3.5.1-hardened.2", notes)
+            self.assertIn("**debug-signed**", notes)
 
 
 if __name__ == "__main__":
