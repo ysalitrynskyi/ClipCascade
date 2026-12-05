@@ -270,6 +270,19 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
     @ReactMethod(isBlockingSynchronousMethod = true)
     fun takePendingCaptureSync(ready: Boolean): String = PendingCapture.take(ready)
 
+    /**
+     * Asks for one clipboard capture the way the Quick Settings tile does,
+     * for the notification's "Share clipboard now" action: buffered until the
+     * sync service can send it, then read once the app has focus.
+     */
+    @ReactMethod
+    fun requestClipboardCapture() {
+        PendingCapture.request()
+        reactApplicationContext
+            .getJSModule(com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit("CAPTURE_CLIPBOARD_NOW", null)
+    }
+
     @ReactMethod
     fun clearCookies(promise: Promise) {
         // The callback requires a Looper. Do not start login until removal finishes.

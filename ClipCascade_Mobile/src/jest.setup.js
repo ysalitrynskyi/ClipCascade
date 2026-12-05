@@ -28,6 +28,7 @@ NativeModules.NativeBridgeModule = {
   discardPendingShare: jest.fn(async () => {}),
   takePendingShare: jest.fn(async () => null),
   takePendingCaptureSync: jest.fn(() => ''),
+  requestClipboardCapture: jest.fn(),
   cancelClipboardReadsSync: jest.fn(),
   resetIdleServiceStateSync: jest.fn(() => true),
   getServiceRunIdSync: jest.fn(() => ''),

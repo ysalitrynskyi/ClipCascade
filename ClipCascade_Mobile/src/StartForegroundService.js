@@ -4,7 +4,7 @@ import {
   DeviceEventEmitter,
 } from 'react-native';
 
-import notifee, { AndroidImportance, EventType } from '@notifee/react-native';
+import notifee, { AndroidImportance } from '@notifee/react-native';
 import { Client } from '@stomp/stompjs';
 import * as encoding from 'text-encoding'; //do not remove this (polyfills for TextEncoder/TextDecoder stompjs)
 import { xxHash32 } from 'js-xxhash';
@@ -18,6 +18,7 @@ import {discoverServer} from './ServerDiscovery';
 import {createSessionRecovery, loginWithSavedCredentials} from './SessionRecovery';
 import {checkForUpdates} from './UpdateChecker';
 import {downloadDirectoryLabel} from './DownloadDirectory';
+import {CAPTURE_ACTION_ID} from './NotificationEvents';
 import {webSocketErrorMessage, webSocketCloseMessage} from './WebSocketStatus';
 import {isClipboardSyncEnabled} from './DevicePreferences';
 import {readClipboardBytes, fileUris, encodeFiles, deliverPendingShare} from './FileTransfer';
@@ -592,19 +593,12 @@ module.exports = async (inputData = null) => {
             );
           }
         });
+        // The notification's "Share clipboard now" action arrives the same
+        // way (see NotificationEvents.js).
         DeviceEventEmitter.addListener('CAPTURE_CLIPBOARD_NOW', deliverPendingCapture);
-        const unsubscribeCaptureAction = notifee.onForegroundEvent(async ({type, detail}) => {
-          if (
-            type === EventType.ACTION_PRESS &&
-            detail?.pressAction?.id === 'capture_clipboard_now'
-          ) {
-            await triggerCaptureNow();
-          }
-        });
         stopCaptureTriggers = () => {
           stopCaptureTriggers = () => {};
           DeviceEventEmitter.removeAllListeners('CAPTURE_CLIPBOARD_NOW');
-          if (typeof unsubscribeCaptureAction === 'function') unsubscribeCaptureAction();
         };
         // clipboard listener callback
         const clipboardOnChange = clipboardListener.addListener(
@@ -2405,7 +2399,7 @@ module.exports = async (inputData = null) => {
           {
             title: 'Share clipboard now',
             pressAction: {
-              id: 'capture_clipboard_now',
+              id: CAPTURE_ACTION_ID,
               launchActivity: 'default',
             },
           },
