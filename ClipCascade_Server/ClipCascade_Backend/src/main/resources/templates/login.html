@@ -121,6 +121,9 @@
         method="post"
       >
         <h2 class="form-signin-heading">Please sign in</h2>
+        <!-- Sign-in format 2 (docs/LOGIN_FORMAT_2.md). Clients look for this
+             marker and send nothing to a server that lacks it. -->
+        <input type="hidden" name="login_format" value="2" />
         <div th:if="${param.error}" class="alert alert-danger">
           <!-- Don't change this error message -->
           Bad credentials
@@ -233,8 +236,9 @@
         </div>
       </div>
 
-    <!-- js-sha3 library (CDN) -->
+    <!-- js-sha3: the format 1 value sent once to move an older account -->
     <script src="/assets/js/sha3.min.js"></script>
+    <script src="/assets/js/login-credential.js"></script>
 
     <script src="/assets/js/login.js"></script>
   </body>

@@ -55,8 +55,11 @@ jest.mock('@stomp/stompjs', () => {
 });
 
 const SERVER = 'https://clip.example.com';
+// A saved login is the format 2 credential (docs/LOGIN_FORMAT_2.md).
+const SECRET = 'c'.repeat(64);
 const LOGIN_PAGE =
   '<html><body><form method="post" action="/login">' +
+  '<input type="hidden" name="login_format" value="2"/>' +
   '<input type="text" name="username"/><input type="password" name="password"/>' +
   '<input type="hidden" name="_csrf" value="token-1"/></form></body></html>';
 
@@ -74,7 +77,7 @@ const text = (body, extra = {}) => ({
  * A server whose session can be alive or dead. While it is dead every
  * authenticated endpoint ends on the login page, as a followed redirect does.
  */
-const fakeServer = ({password = 'secret', mode = 'P2S'} = {}) => {
+const fakeServer = ({password = SECRET, mode = 'P2S'} = {}) => {
   const server = {alive: false, logins: 0, requests: [], loginDown: false};
   server.fetch = jest.fn(async (url, options = {}) => {
     const path = url.slice(SERVER.length);
@@ -82,6 +85,9 @@ const fakeServer = ({password = 'secret', mode = 'P2S'} = {}) => {
     if (path === '/login' && options.method === 'POST') {
       server.logins += 1;
       const sent = new URLSearchParams(options.body);
+      if (sent.get('login_format') !== '2') {
+        return {ok: false, status: 426, url, text: async () => 'Update ClipCascade', json: async () => ({})};
+      }
       if (sent.get('password') !== password || sent.get('_csrf') !== 'token-1') {
         return text('<html>Bad credentials</html>', {url: SERVER + '/login?error'});
       }
@@ -191,8 +197,7 @@ describe('login form', () => {
       fetchRequest: server.fetch,
       serverUrl: SERVER,
       username: 'user',
-      password: 'wrong',
-      parseCsrfToken: parseLoginCsrfToken,
+      credential: 'f'.repeat(64),
     });
     expect(refused).toMatchObject({ok: false, badCredentials: true});
     server.loginDown = true;
@@ -200,8 +205,7 @@ describe('login form', () => {
       fetchRequest: server.fetch,
       serverUrl: SERVER,
       username: 'user',
-      password: 'secret',
-      parseCsrfToken: parseLoginCsrfToken,
+      credential: SECRET,
     });
     expect(down.ok).toBe(false);
     expect(down.badCredentials).toBeUndefined();
@@ -210,7 +214,7 @@ describe('login form', () => {
 
 describe('logging in again with saved credentials', () => {
   const settingsReader = settings => async key => settings[key] ?? null;
-  const SAVED = {username: 'user', password: 'secret', save_password: 'true', cipher_enabled: 'false'};
+  const SAVED = {username: 'user', password: SECRET, save_password: 'true', cipher_enabled: 'false'};
 
   const attempt = (server, settings, saveSetting = jest.fn()) =>
     loginWithSavedCredentials({
@@ -446,7 +450,7 @@ describe('sync service with a dead session', () => {
     // The keychain still holds the dead session's token, as after a UI login.
     const service = startService({
       save_password: 'true',
-      password: 'secret',
+      password: SECRET,
       csrf_token: 'dead-session-token',
     });
     const {__clients} = require('@stomp/stompjs');
@@ -479,7 +483,7 @@ describe('sync service with a dead session', () => {
       return realSetTimeout(callback, delay, ...rest);
     };
     try {
-      await startService({save_password: 'true', password: 'secret'});
+      await startService({save_password: 'true', password: SECRET});
     } finally {
       global.setTimeout = realSetTimeout;
     }

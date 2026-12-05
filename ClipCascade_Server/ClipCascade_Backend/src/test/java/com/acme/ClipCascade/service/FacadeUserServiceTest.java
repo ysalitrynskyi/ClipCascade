@@ -50,7 +50,7 @@ class FacadeUserServiceTest {
 
         assertThrows(IllegalStateException.class, facadeUserService::insertDefaultAdminUserIfEmpty);
 
-        verify(userService, never()).doubleHashAndCreateUser(
+        verify(userService, never()).createUserFromRawPassword(
                 "admin",
                 "admin123",
                 RoleConstants.ADMIN,
@@ -66,7 +66,7 @@ class FacadeUserServiceTest {
 
         facadeUserService.insertDefaultAdminUserIfEmpty();
 
-        verify(userService).doubleHashAndCreateUser(
+        verify(userService).createUserFromRawPassword(
                 "owner",
                 "strong-password",
                 RoleConstants.ADMIN,

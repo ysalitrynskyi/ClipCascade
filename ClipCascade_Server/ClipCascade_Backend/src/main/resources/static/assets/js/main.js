@@ -57,6 +57,12 @@ const SELECTORS = {
   changePasswordConfirm: "#change-password-confirm",
   changePasswordError: "#change-password-error",
   changePasswordClose: "#change-password-close",
+  changeUsernameModal: "#change-username-modal",
+  changeUsernameForm: "#change-username-form",
+  changeUsernameNew: "#change-username-new",
+  changeUsernameCurrent: "#change-username-current",
+  changeUsernameError: "#change-username-error",
+  changeUsernameClose: "#change-username-close",
 };
 
 const ENDPOINTS = {
@@ -265,6 +271,10 @@ function initEventHandlers() {
   // Change Password modal
   $(SELECTORS.changePasswordForm).submit(onChangePasswordSubmit);
   $(SELECTORS.changePasswordClose).click(hideChangePasswordModal);
+
+  // Change Username modal
+  $(SELECTORS.changeUsernameForm).submit(onChangeUsernameSubmit);
+  $(SELECTORS.changeUsernameClose).click(hideChangeUsernameModal);
   $("#add-user-modal-close").click(hideAddUserModal);
   $("#edit-user-modal-close").click(hideEditUserModal);
 
@@ -533,6 +543,17 @@ function showChangePasswordModal() {
   $(SELECTORS.changePasswordError).hide().text("");
   showModal(SELECTORS.changePasswordModal);
   $(SELECTORS.changePasswordCurrent).trigger("focus");
+}
+function hideChangeUsernameModal() {
+  hideModal(SELECTORS.changeUsernameModal);
+  $(SELECTORS.changeUsernameForm)[0]?.reset();
+  $(SELECTORS.changeUsernameError).hide().text("");
+}
+function showChangeUsernameModal() {
+  $(SELECTORS.changeUsernameForm)[0]?.reset();
+  $(SELECTORS.changeUsernameError).hide().text("");
+  showModal(SELECTORS.changeUsernameModal);
+  $(SELECTORS.changeUsernameNew).trigger("focus");
 }
 function validateUsername(username) {
   return (
@@ -1286,10 +1307,42 @@ function displayIncomingMessage(message) {
             ===========  HEADER LINK HANDLERS  =====
             ----------------------------------------- */
 function onChangeUsernameClick() {
+  showChangeUsernameModal();
+}
+
+function showChangeUsernameError(message) {
+  $(SELECTORS.changeUsernameError).text(message).show();
+}
+
+/*
+ * The username is part of the sign-in credential (docs/LOGIN_FORMAT_2.md), so
+ * a rename needs the password: the server checks the credential for the
+ * current name and stores the one for the new name.
+ */
+async function onChangeUsernameSubmit(event) {
+  event.preventDefault();
+
   const oldUsername = $(SELECTORS.user).text();
-  const newUsername = prompt("Enter your new username:");
+  const newUsername = $(SELECTORS.changeUsernameNew).val() || "";
+  const password = $(SELECTORS.changeUsernameCurrent).val() || "";
+
   if (!validateUsername(newUsername)) {
-    alert("Username cannot be empty or start/end with whitespace.");
+    showChangeUsernameError("Username cannot be empty or start/end with whitespace.");
+    return;
+  }
+  if (!password) {
+    showChangeUsernameError("Your password is required.");
+    return;
+  }
+
+  let currentPassword;
+  let newPassword;
+  try {
+    currentPassword = await ClipCascadeLogin.deriveLoginCredential(oldUsername, password);
+    newPassword = await ClipCascadeLogin.deriveLoginCredential(newUsername, password);
+  } catch (error) {
+    console.error("Failed to prepare the password:", error);
+    showChangeUsernameError("This browser could not prepare the password. Try again.");
     return;
   }
 
@@ -1297,8 +1350,9 @@ function onChangeUsernameClick() {
     url: ENDPOINTS.adminUpdateUsername,
     method: "PUT",
     contentType: "application/json",
-    data: JSON.stringify({ oldUsername, newUsername }),
+    data: JSON.stringify({ oldUsername, newUsername, currentPassword, newPassword }),
     success: () => {
+      hideChangeUsernameModal();
       alert(
         "Username updated successfully. You will be logged out from all devices."
       );
@@ -1306,7 +1360,9 @@ function onChangeUsernameClick() {
     },
     error: (err) => {
       console.error("Failed to update username:", err);
-      alert("Error: Unable to update your username.");
+      showChangeUsernameError(
+        (err && err.responseText) || "Unable to update your username."
+      );
     },
   });
 }
@@ -1332,7 +1388,7 @@ function showChangePasswordError(message) {
   $(SELECTORS.changePasswordError).text(message).show();
 }
 
-function onChangePasswordSubmit(event) {
+async function onChangePasswordSubmit(event) {
   event.preventDefault();
 
   const currentPassword = $(SELECTORS.changePasswordCurrent).val() || "";
@@ -1356,8 +1412,18 @@ function onChangePasswordSubmit(event) {
     return;
   }
 
-  const hashedCurrentPassword = sha3_512(currentPassword);
-  const hashedNewPassword = sha3_512(newPassword);
+  // Sign-in format 2 (docs/LOGIN_FORMAT_2.md): credentials, not passwords.
+  const username = $(SELECTORS.user).text();
+  let hashedCurrentPassword;
+  let hashedNewPassword;
+  try {
+    hashedCurrentPassword = await ClipCascadeLogin.deriveLoginCredential(username, currentPassword);
+    hashedNewPassword = await ClipCascadeLogin.deriveLoginCredential(username, newPassword);
+  } catch (error) {
+    console.error("Failed to prepare the password:", error);
+    showChangePasswordError("This browser could not prepare the password. Try again.");
+    return;
+  }
 
   $.ajax({
     url: ENDPOINTS.updatePassword,
@@ -1699,7 +1765,7 @@ function logoutUserFromAllDevices(username, successCallback) {
 }
 
 // Add User Modal
-function onAddUserSubmit(e) {
+async function onAddUserSubmit(e) {
   e.preventDefault();
 
   const username = $(SELECTORS.addUsernameInput).val();
@@ -1710,7 +1776,15 @@ function onAddUserSubmit(e) {
 
   const rawPassword = $(SELECTORS.addPasswordInput).val();
   const enabled = $(SELECTORS.addEnabledSelect).val() === "true";
-  const hashedPassword = sha3_512(rawPassword);
+  let hashedPassword;
+  try {
+    // Sign-in format 2 (docs/LOGIN_FORMAT_2.md): the credential, not the password.
+    hashedPassword = await ClipCascadeLogin.deriveLoginCredential(username, rawPassword);
+  } catch (error) {
+    console.error("Failed to prepare the password:", error);
+    alert("This browser could not prepare the password. Try again.");
+    return;
+  }
 
   const payload = { username, password: hashedPassword, role: "USER", enabled };
 
@@ -1742,27 +1816,53 @@ function showEditUserModal(user) {
   showModal(SELECTORS.editUserModal);
 }
 
-function onEditUserSubmit(e) {
+/*
+ * The username is part of the sign-in credential (docs/LOGIN_FORMAT_2.md):
+ * a new password is stored for the username it will be used with, and a
+ * rename always comes with a new password.
+ */
+async function onEditUserSubmit(e) {
   e.preventDefault();
 
   const newUsername = $(SELECTORS.editUserNewUsername).val();
   const oldUsername = $(SELECTORS.editUserOldUsername).val();
   const rawNewPassword = $(SELECTORS.editUserNewPassword).val();
   const enabled = $(SELECTORS.editUserEnabled).val() === "true";
+  const renaming = validateUsername(newUsername);
+
+  if (renaming && !rawNewPassword) {
+    alert(
+      "Renaming a user needs a new password as well: the password is tied to the username."
+    );
+    return;
+  }
+
+  let newCredential = null;
+  if (rawNewPassword) {
+    try {
+      newCredential = await ClipCascadeLogin.deriveLoginCredential(
+        renaming ? newUsername : oldUsername,
+        rawNewPassword
+      );
+    } catch (error) {
+      console.error("Failed to prepare the password:", error);
+      alert("This browser could not prepare the password. Try again.");
+      return;
+    }
+  }
 
   // 1) Log off any existing sessions
   logoutUserFromAllDevices(oldUsername, () => {
-    // 2) Update user password if provided
+    // 2) Update user password if provided (a rename stores it in step 4)
     let passwordUpdatePromise = Promise.resolve();
-    if (rawNewPassword) {
-      const hashedPassword = sha3_512(rawNewPassword);
+    if (newCredential && !renaming) {
       passwordUpdatePromise = $.ajax({
         url: ENDPOINTS.adminUpdateUserPassword,
         method: "PUT",
         contentType: "application/json",
         data: JSON.stringify({
           username: oldUsername,
-          newPassword: hashedPassword,
+          newPassword: newCredential,
         }),
       });
     }
@@ -1781,8 +1881,8 @@ function onEditUserSubmit(e) {
         });
       })
       .then(() => {
-        // 4) Update the username if provided
-        if (validateUsername(newUsername)) {
+        // 4) Update the username if provided, with the password for the new name
+        if (renaming) {
           return $.ajax({
             url: ENDPOINTS.adminUpdateUsername,
             method: "PUT",
@@ -1790,6 +1890,7 @@ function onEditUserSubmit(e) {
             data: JSON.stringify({
               oldUsername,
               newUsername,
+              newPassword: newCredential,
             }),
           });
         }

@@ -9,8 +9,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -22,6 +20,8 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
+import com.acme.clipcascade.utils.LoginCredential;
+
 /**
  * A minimal native client for tests that must cross the real server: it logs
  * in over HTTP the way the desktop and mobile clients do, keeps the session
@@ -31,8 +31,13 @@ public class LoginClient {
 
     public static final String ADMIN = "admin";
     public static final String ADMIN_PASSWORD = "test-admin-password";
+    /** The format 2 credential of ADMIN / ADMIN_PASSWORD (docs/LOGIN_FORMAT_2.md). */
+    public static final String ADMIN_CREDENTIAL =
+            "ee03421f32d9912e373e907640bdc134eb00729de186c604d8b53686c209bb49";
 
     private static final Pattern CSRF = Pattern.compile("name=\"_csrf\"[^>]*value=\"([^\"]+)\"");
+    private static final Pattern LOGIN_FORMAT = Pattern.compile(
+            "name=\"login_format\"[^>]*value=\"([^\"]+)\"");
     private static final Pattern COOKIE = Pattern.compile("JSESSIONID=([^;]+)");
 
     private final HttpClient http = HttpClient.newBuilder()
@@ -76,6 +81,10 @@ public class LoginClient {
     public String openLoginPage() throws Exception {
         HttpResponse<String> page = get("/login");
         assertEquals(200, page.statusCode());
+        Matcher format = LOGIN_FORMAT.matcher(page.body());
+        if (!format.find() || !LoginCredential.FORMAT.equals(format.group(1))) {
+            throw new AssertionError("the login page does not announce sign-in format 2");
+        }
         Matcher matcher = CSRF.matcher(page.body());
         if (!matcher.find()) {
             throw new AssertionError("no CSRF token on the login page");
@@ -84,27 +93,48 @@ public class LoginClient {
         return matcher.group(1);
     }
 
-    private HttpResponse<String> post(String path, String form) throws Exception {
+    public HttpResponse<String> post(String path, String form) throws Exception {
         return send(request(path)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(form)).build());
     }
 
-    private static String encode(String value) {
+    /** Sends JSON with the session's CSRF token, the way the web pages call the API. */
+    public HttpResponse<String> sendJson(String method, String path, String json) throws Exception {
+        String csrf = openLoginPage();
+        return send(request(path)
+                .header("Content-Type", "application/json")
+                .header("X-CSRF-TOKEN", csrf)
+                .method(method, HttpRequest.BodyPublishers.ofString(json)).build());
+    }
+
+    public static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     /** Logs in as the administrator created at first start. */
     public void login() throws Exception {
-        String csrf = openLoginPage();
-        // Clients send the SHA3-512 digest of the password, never the password.
-        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA3-512")
-                .digest(ADMIN_PASSWORD.getBytes(StandardCharsets.UTF_8)));
-        HttpResponse<String> response = post("/login", "username=" + encode(ADMIN)
-                + "&password=" + digest + "&_csrf=" + encode(csrf));
-        assertEquals(302, response.statusCode());
+        login(ADMIN, ADMIN_CREDENTIAL);
+    }
+
+    /** Logs in with sign-in format 2: the credential, never the password. */
+    public void login(String username, String credential) throws Exception {
+        HttpResponse<String> response = submitLogin(username, credential, null);
+        assertEquals(302, response.statusCode(), response.body());
         assertEquals("/", URI.create(response.headers().firstValue("Location").orElseThrow()).getPath(),
                 "login was refused");
+    }
+
+    /** One sign-in request in format 2, with the format 1 proof when legacyPassword is set. */
+    public HttpResponse<String> submitLogin(String username, String credential, String legacyPassword)
+            throws Exception {
+        String csrf = openLoginPage();
+        String form = "username=" + encode(username) + "&password=" + encode(credential)
+                + "&login_format=" + LoginCredential.FORMAT + "&_csrf=" + encode(csrf);
+        if (legacyPassword != null) {
+            form += "&legacy_password=" + encode(legacyPassword);
+        }
+        return post("/login", form);
     }
 
     public void logout() throws Exception {

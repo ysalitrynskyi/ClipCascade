@@ -10,6 +10,8 @@ import javax.sql.DataSource;
 
 import jakarta.servlet.DispatcherType;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -24,6 +26,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.web.WebAttributes;
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import org.springframework.session.web.http.CookieHttpSessionIdResolver;
 import org.springframework.session.web.http.DefaultCookieSerializer;
@@ -34,6 +37,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** Opt-in session storage. Boot's automatic store selection is deliberately disabled. */
 @Configuration(proxyBeanMethods = false)
 public class SessionPersistenceConfiguration {
+
+    private static final Logger logger = LoggerFactory.getLogger(SessionPersistenceConfiguration.class);
 
     @Bean
     InitializingBean sessionStorageInitializer(DataSource dataSource,
@@ -69,6 +74,18 @@ public class SessionPersistenceConfiguration {
                         .replace("PRINCIPAL_NAME VARCHAR(100)", "PRINCIPAL_NAME VARCHAR(255)");
                 new ResourceDatabasePopulator(new ByteArrayResource(
                         schema.getBytes(StandardCharsets.UTF_8))).execute(dataSource);
+
+                // Under v3.5.1-hardened.2 a failed sign-in left its request,
+                // password field included, in the stored session: Spring
+                // Security 6.5 keeps it in the exception its default failure
+                // handler saves (LoginFailureHandler no longer saves it).
+                // Sessions stored before the update lose that value here.
+                int removed = new JdbcTemplate(dataSource).update(
+                        "DELETE FROM SPRING_SESSION_ATTRIBUTES WHERE ATTRIBUTE_NAME = ?",
+                        WebAttributes.AUTHENTICATION_EXCEPTION);
+                if (removed > 0) {
+                    logger.info("Removed {} failed sign-in record(s) stored in sessions", removed);
+                }
             }
         };
     }

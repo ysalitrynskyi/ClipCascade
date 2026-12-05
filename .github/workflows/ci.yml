@@ -47,6 +47,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+      - name: Sign-in credential of the web pages (docs/LOGIN_FORMAT_2.md)
+        run: node --test src/test/js/login-credential.test.mjs
       - run: sh ./mvnw test
       - run: sh ./mvnw -DskipTests package
       - run: docker build -t clipcascade-server:test .

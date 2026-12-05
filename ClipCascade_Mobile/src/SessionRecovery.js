@@ -3,7 +3,8 @@
 // credentials, or tell the user once that they are signed out. It must never
 // retry in a tight loop, and never keep retrying a login the server refused.
 
-import {authenticateSession, parseLoginCsrfToken} from './LoginSession';
+import {isLoginCredential} from './LoginCredential';
+import {authenticateSession, movedAccountsStore} from './LoginSession';
 
 // Wait before the second, third and fourth attempt; then the steady interval.
 // The first attempt is made at once.
@@ -20,6 +21,14 @@ export const SIGNED_OUT_NOTICE =
   'Signed out: the server no longer accepts this session. Open ClipCascade and log in again.';
 export const BAD_CREDENTIALS_NOTICE =
   'Signed out: the server refused the saved username or password. Open ClipCascade and log in again.';
+// A password saved by a version before sign-in format 2 is the format 1
+// digest, which cannot be turned into a format 2 credential
+// (docs/LOGIN_FORMAT_2.md).
+export const OUTDATED_SAVED_LOGIN_NOTICE =
+  'Signed out: this version no longer uses passwords saved by older versions. Open ClipCascade and log in again.';
+/** The notice for a sign-in the server will not take from a saved login. */
+export const signInAgainNotice = message =>
+  `Signed out: ${message} Open ClipCascade and log in again.`;
 export const REFUSED_ONCE_MESSAGE =
   'the server refused the saved login (it may only be locked for a while)';
 
@@ -72,21 +81,33 @@ export async function loginWithSavedCredentials({
   if (!username || !password) {
     return {outcome: 'signedOut', message: SIGNED_OUT_NOTICE};
   }
+  if (!isLoginCredential(password)) {
+    return {outcome: 'signedOut', message: OUTDATED_SAVED_LOGIN_NOTICE};
+  }
   const request = boundedFetch(fetchRequest, signal);
   let authentication;
   try {
+    // No format 1 value: an account still stored in format 1 moves only
+    // during a sign-in with the typed password.
     authentication = await authenticateSession({
       fetchRequest: request,
       serverUrl,
       username,
-      password,
-      parseCsrfToken: parseLoginCsrfToken,
+      credential: password,
+      movedAccounts: movedAccountsStore(readSetting, saveSetting),
     });
   } catch (error) {
     return {outcome: 'retry', message: error?.message || String(error)};
   }
   if (authentication.badCredentials) {
     return {outcome: 'refused', message: BAD_CREDENTIALS_NOTICE};
+  }
+  if (
+    authentication.incompatible ||
+    authentication.upgradeRequired ||
+    authentication.upgradeRefused
+  ) {
+    return {outcome: 'signedOut', message: signInAgainNotice(authentication.message)};
   }
   if (!authentication.ok) {
     return {outcome: 'retry', message: authentication.message};

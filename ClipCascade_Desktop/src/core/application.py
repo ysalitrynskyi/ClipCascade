@@ -11,6 +11,7 @@ from core.config import Config
 from utils.request_manager import RequestManager
 from utils.transport_manager import TransportManager
 from utils.cipher_manager import CipherManager
+from utils.login_credential import derive_login_credential, is_login_credential
 from utils.notification_manager import NotificationManager
 from utils.update_checker import UpdateChecker, parse_version
 from stomp_ws.stomp_manager import STOMPManager
@@ -193,11 +194,20 @@ class Application:
         display_login_success_dialog = False
         if PLATFORM.startswith(LINUX) and LINUX_USE_CLI_UI:
             Echo("═" * 14 + "\n║ LOGIN FORM ║\n" + "═" * 14)
+        if self.config.data.get("password") and not is_login_credential(
+            self.config.data["password"]
+        ):
+            # A saved format 1 digest (SHA3-512) cannot be turned into a
+            # format 2 credential, and is never sent again.
+            logging.info("Discarding a saved password from an older sign-in format")
+            self.config.data["password"] = ""
         while True:
+            raw_password = None
             if (
                 self.config.data.get("cookie") is not None
                 and self.config.data["save_password"]
                 and self.config.data["cipher_enabled"] == False
+                and is_login_credential(self.config.data.get("password"))
                 and not used_saved_credentials
             ):
                 # Attempt to connect with password when using saved credentials
@@ -216,12 +226,14 @@ class Application:
                 raw_password = self.config.data[
                     "password"
                 ]  # Store the raw password temporarily for hashing
-                self.config.data["password"] = (
-                    CipherManager.string_to_sha3_512_lowercase_hex(raw_password)
-                )  # Hash the password
+                # Login format 2: a slow credential of its own, which the
+                # encryption key cannot be derived from (docs/LOGIN_FORMAT_2.md).
+                self.config.data["password"] = derive_login_credential(
+                    self.config.data["username"], raw_password
+                )
 
             login_successful, msg_login, self.config.data["cookie"] = (
-                self.request_manager.login()
+                self.request_manager.login(password=raw_password)
             )
             if login_successful:
                 self.config.data["csrf_token"] = self.request_manager.get_csrf_token()

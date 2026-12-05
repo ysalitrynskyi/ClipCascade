@@ -33,6 +33,16 @@ from utils.transport_manager import TransportManager  # noqa: E402
 SERVER = "http://127.0.0.1:8080"
 
 
+def _credential(name):
+    """A stand-in format 2 credential: 64 lowercase hexadecimal characters."""
+    import hashlib
+
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+RIGHT = _credential("right")
+
+
 class _HttpError(Exception):
     def __init__(self, status):
         super().__init__(f"{status} error")
@@ -42,7 +52,7 @@ class _HttpError(Exception):
 class FakeServerSide:
     """Stands in for RequestManager: one live session id, forgotten on restart()."""
 
-    def __init__(self, password="right"):
+    def __init__(self, password=RIGHT):
         self.password = password
         self.session = "session-1"
         self.counter = 1
@@ -163,7 +173,7 @@ class RunningClientTests(unittest.TestCase):
         return manager
 
     def test_dead_cookie_with_a_saved_login_signs_in_again_once(self):
-        manager = self._client(password="right")
+        manager = self._client(password=RIGHT)
         self.server.restart()
         self.stomp.is_connected = False
         with self.assertLogs(level="INFO"):
@@ -180,7 +190,7 @@ class RunningClientTests(unittest.TestCase):
 
     def test_401_and_403_mean_the_same_as_the_redirect(self):
         for status in (401, 403):
-            manager = self._client(password="right")
+            manager = self._client(password=RIGHT)
             self.server.restart()
             self.server.dead_status = status
             with self.assertLogs(level="INFO"):
@@ -188,7 +198,7 @@ class RunningClientTests(unittest.TestCase):
             self.assertEqual(self.server.logins, 1, status)
 
     def test_refused_saved_login_is_tried_once_more_then_stops_with_one_notice(self):
-        manager = self._client(password="changed-on-the-server")
+        manager = self._client(password=_credential("changed-on-the-server"))
         self.server.restart()
         self.stomp.is_connected = False
         with self.assertLogs(level="WARNING"):
@@ -222,12 +232,12 @@ class RunningClientTests(unittest.TestCase):
         self.assertEqual(len(self.notices), 1)
 
     def test_a_lockout_that_has_ended_is_recovered_from(self):
-        manager = self._client(password="right")
+        manager = self._client(password=RIGHT)
         self.server.restart()
-        self.server.password = "locked"  # refused while the lockout lasts
+        self.server.password = _credential("locked")  # refused while the lockout lasts
         with self.assertLogs(level="WARNING"):
             self.assertFalse(manager.connect()[0])
-        self.server.password = "right"
+        self.server.password = RIGHT
         self.clock.now += session_recovery.REFUSED_RETRY_DELAY
         with self.assertLogs(level="INFO"):
             self.assertEqual(manager.connect(), (True, "connected"))
@@ -235,7 +245,7 @@ class RunningClientTests(unittest.TestCase):
         self.assertEqual(self.notices, [])
         # A later refusal is again given one more try.
         self.server.restart()
-        self.server.password = "locked"
+        self.server.password = _credential("locked")
         self.clock.now += 3600
         with self.assertLogs(level="WARNING"):
             self.assertFalse(manager.connect()[0])
@@ -278,7 +288,7 @@ class RunningClientTests(unittest.TestCase):
         self.assertEqual(len(self.notices), 2)
 
     def test_sign_in_attempts_back_off(self):
-        manager = self._client(password="right")
+        manager = self._client(password=RIGHT)
         self.server.restart()
         self.server.login_error = "An error occurred during login: connection reset"
         attempted_at = []
@@ -303,7 +313,7 @@ class RunningClientTests(unittest.TestCase):
         self.assertGreaterEqual(manager._next_reconnect_delay(), 299)
 
     def test_a_server_that_keeps_dropping_the_session_is_not_hammered(self):
-        manager = self._client(password="right")
+        manager = self._client(password=RIGHT)
         start = self.clock.now
         logins_at = []
         with self.assertLogs(level="INFO"):
@@ -317,7 +327,7 @@ class RunningClientTests(unittest.TestCase):
         self.assertEqual(logins_at, [0, 5, 20, 80, 380])
 
     def test_schedule_starts_again_after_a_quiet_period(self):
-        manager = self._client(password="right")
+        manager = self._client(password=RIGHT)
         with self.assertLogs(level="INFO"):
             for second in (0, 5, 20):
                 self.clock.now = 1000.0 + second
@@ -349,7 +359,7 @@ class StartupTests(unittest.TestCase):
         return manager
 
     def test_saved_login_is_used_without_showing_the_form(self):
-        manager = self._client(password="right")
+        manager = self._client(password=RIGHT)
         with self.assertLogs(level="INFO"):
             self.assertEqual(manager.connect(), (True, "connected"))
         self.assertEqual(self.server.logins, 1)
@@ -366,7 +376,7 @@ class StartupTests(unittest.TestCase):
         self.assertFalse(manager.disconnected)
 
     def test_refused_saved_login_falls_through_to_the_form(self):
-        manager = self._client(password="wrong")
+        manager = self._client(password=_credential("wrong"))
         with self.assertLogs(level="WARNING"):
             ok, _ = manager.connect()
         self.assertFalse(ok)
@@ -449,7 +459,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         state["requests"].append(("GET", self.path))
         if self.path == "/login":
             return self._send(
-                200, b'<form><input name="_csrf" value="form-token"></form>',
+                200, b'<form><input name="_csrf" value="form-token">'
+                b'<input type="hidden" name="login_format" value="2"></form>',
                 [("Content-Type", "text/html")],
             )
         if self._session() not in state["sessions"]:
@@ -468,7 +479,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         state = self.server.state
         state["requests"].append(("POST", self.path))
         form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
-        if self.path == "/login" and form.get("password") == [state["password"]]:
+        if (
+            self.path == "/login"
+            and form.get("login_format") == ["2"]
+            and form.get("password") == [state["password"]]
+        ):
             session = f"session-{len(state['sessions']) + state['restarts'] + 1}"
             state["sessions"].add(session)
             return self._send(
@@ -485,7 +500,7 @@ class RealHttpTests(unittest.TestCase):
         from core.config import Config
         from utils.request_manager import RequestManager
 
-        self.state = {"sessions": {"session-0"}, "restarts": 0, "password": "hash", "requests": []}
+        self.state = {"sessions": {"session-0"}, "restarts": 0, "password": RIGHT, "requests": []}
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.httpd.state = self.state
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -519,7 +534,7 @@ class RealHttpTests(unittest.TestCase):
         self.stomp.is_connected = False
 
     def test_server_restart_with_a_saved_login_recovers_by_itself(self):
-        self.config.data["password"] = "hash"
+        self.config.data["password"] = RIGHT
         self._restart_server()
         with self.assertLogs(level="INFO"):
             self.assertEqual(self.manager.connect(), (True, "connected"))
@@ -536,7 +551,7 @@ class RealHttpTests(unittest.TestCase):
     def test_wrong_saved_password_stops_with_one_notice(self):
         clock = Clock()
         self.manager.session._clock = clock
-        self.config.data["password"] = "old-hash"
+        self.config.data["password"] = _credential("old")
         self._restart_server()
         with self.assertLogs(level="WARNING"):
             self.assertFalse(self.manager.connect()[0])

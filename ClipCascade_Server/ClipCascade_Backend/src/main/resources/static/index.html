@@ -348,7 +348,9 @@
               type="password"
               class="form-control"
               id="edit-user-new-password"
+              autocomplete="new-password"
             />
+            <small>Required when the username changes: the password is tied to the username.</small>
           </div>
           <div class="form-group">
             <label>Enabled</label>
@@ -418,6 +420,48 @@
       </div>
     </div>
 
+    <!-- ==========  Modal for Change Username  ========== -->
+    <div id="change-username-modal" class="modal" aria-hidden="true">
+      <div class="modal-content" role="dialog" aria-labelledby="change-username-title">
+        <span class="modal-close" id="change-username-close">&times;</span>
+        <h3 id="change-username-title">Change Username</h3>
+        <form id="change-username-form">
+          <div class="form-group">
+            <label for="change-username-new">New username</label>
+            <input
+              type="text"
+              class="form-control"
+              id="change-username-new"
+              autocomplete="username"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="change-username-current">Password</label>
+            <input
+              type="password"
+              class="form-control"
+              id="change-username-current"
+              autocomplete="current-password"
+              required
+            />
+            <small>Your password stays the same; it is needed because it is tied to your username.</small>
+          </div>
+          <p id="change-username-error" class="text-danger" style="display: none"></p>
+          <button
+            type="submit"
+            class="btn btn-primary"
+            style="margin-top: 10px"
+          >
+            Update username
+          </button>
+        </form>
+      </div>
+    </div>
+
     <!-- ================================================
          ===========    Footer SECTION    ===============
          ================================================ -->
@@ -459,7 +503,7 @@
        ======================================== -->
     <script src="/assets/js/jquery-3.1.1.min.js"></script>
     <script src="/assets/js/stomp.umd.min.js"></script>
-    <script src="/assets/js/sha3.min.js"></script>
+    <script src="/assets/js/login-credential.js"></script>
     <script src="/assets/js/advance.js"></script>
     <script src="/assets/js/binary-protocol.js"></script>
     <script src="/assets/js/relay-recipients.js"></script>

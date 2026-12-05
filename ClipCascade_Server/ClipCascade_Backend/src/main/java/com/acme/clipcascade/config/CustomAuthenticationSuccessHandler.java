@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.security.core.Authentication;
+import org.springframework.security.web.WebAttributes;
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 
 import com.acme.clipcascade.constants.ServerConstants;
@@ -47,6 +48,10 @@ public class CustomAuthenticationSuccessHandler implements AuthenticationSuccess
         facadeUserService.setLoginDetails(authentication.getName(), ipDetails);
 
         request.getSession().removeAttribute(ServerConstants.DEFAULT_PASSWORD_PROMPT_SHOWN);
+
+        // A failed attempt saved by an older version keeps the request it
+        // failed with, password field included (LoginFailureHandler).
+        request.getSession().removeAttribute(WebAttributes.AUTHENTICATION_EXCEPTION);
 
         // Redirect to the home page
         response.sendRedirect("/");

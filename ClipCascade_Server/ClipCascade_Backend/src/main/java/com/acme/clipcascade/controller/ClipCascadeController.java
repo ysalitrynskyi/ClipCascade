@@ -40,6 +40,7 @@ import com.acme.clipcascade.service.OnlineUsersService;
 import com.acme.clipcascade.service.P2SDeliveryService;
 import com.acme.clipcascade.service.WebSocketStatsService;
 import com.acme.clipcascade.utils.ResponseEntityUtil;
+import com.acme.clipcascade.utils.LoginCredential;
 import com.acme.clipcascade.utils.TimeUtility;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -66,6 +67,14 @@ public class ClipCascadeController {
     private static final int OUTBOUND_READ_TIMEOUT_MS = 5000;
     static final String OWN_PASSWORD_VIA_ADMIN_ROUTE =
             "Use /update-password to change your own password; it requires the current password";
+    // A session opened before the server moved to sign-in format 2 can still
+    // belong to an account whose stored password is format 1. Such a password
+    // cannot be checked against a format 2 credential (docs/LOGIN_FORMAT_2.md).
+    static final String SIGN_IN_AGAIN_FIRST =
+            "Sign out and sign in again first: that moves your account to the new sign-in format.";
+    static final String RENAME_NEEDS_PASSWORD =
+            "Renaming an account needs a password for the new username";
+    static final String WRONG_CURRENT_PASSWORD = "Current password is incorrect";
 
     private final ClipCascadeProperties clipCascadeProperties;
     private final UserService userService;
@@ -695,6 +704,9 @@ public class ClipCascadeController {
             @AuthenticationPrincipal UserPrincipal userPrincipal,
             @RequestBody Map<String, String> payload) {
 
+        if (userService.hasLegacyPassword(userPrincipal.getUsername())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(SIGN_IN_AGAIN_FIRST);
+        }
         return ResponseEntityUtil.buildResponse(
                 facadeUserService.updateOwnPassword(
                         userPrincipal.getUsername(),
@@ -734,23 +746,46 @@ public class ClipCascadeController {
                 "Forbidden");
     }
 
+    /**
+     * Renames an account. The username salts the sign-in credential, so the
+     * request carries newPassword, the credential for the new username. For the
+     * caller's own account it also carries currentPassword, the credential for
+     * the old username, as /update-password does: a stolen admin session must
+     * not be able to replace the admin's password by renaming the account.
+     */
     @PutMapping("/admin/update-username")
     @Transactional
     public ResponseEntity<String> updateUsername(
             @AuthenticationPrincipal UserPrincipal userPrincipal,
             @RequestBody Map<String, String> payload) {
 
-        return ResponseEntityUtil.conditionalExecuteOrError(
-                userPrincipal.isAdmin(),
-                () -> ResponseEntityUtil.buildResponse(
-                        facadeUserService.updateUsername(
-                                payload.get("oldUsername"),
-                                payload.get("newUsername"),
-                                userPrincipal.getUsername(),
-                                sessionService) != null,
-                        "Username updated successfully",
-                        "Invalid user or username"),
-                "Forbidden");
+        if (!userPrincipal.isAdmin()) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Forbidden");
+        }
+        String oldUsername = payload.get("oldUsername");
+        String newCredential = payload.get("newPassword");
+        if (!LoginCredential.isCredential(newCredential)) {
+            return ResponseEntity.badRequest().body(RENAME_NEEDS_PASSWORD);
+        }
+        boolean ownAccount = oldUsername != null
+                && oldUsername.equalsIgnoreCase(userPrincipal.getUsername());
+        if (ownAccount) {
+            if (userService.hasLegacyPassword(userPrincipal.getUsername())) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(SIGN_IN_AGAIN_FIRST);
+            }
+            if (!userService.passwordMatches(userPrincipal.getUsername(), payload.get("currentPassword"))) {
+                return ResponseEntity.badRequest().body(WRONG_CURRENT_PASSWORD);
+            }
+        }
+        return ResponseEntityUtil.buildResponse(
+                facadeUserService.updateUsername(
+                        oldUsername,
+                        payload.get("newUsername"),
+                        userPrincipal.getUsername(),
+                        newCredential,
+                        sessionService) != null,
+                "Username updated successfully",
+                "Invalid user or username");
     }
 
     @PutMapping("/admin/unlock-user")

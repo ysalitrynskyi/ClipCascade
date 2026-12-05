@@ -16,7 +16,7 @@
         const errorDiv = document.getElementById("errorDiv");
 
         // Handle form submission using AJAX
-        signupForm.addEventListener("submit", function (event) {
+        signupForm.addEventListener("submit", async function (event) {
           event.preventDefault();
 
           // Check if passwords match
@@ -25,9 +25,24 @@
             return;
           }
 
+          // Sign-in format 2 (docs/LOGIN_FORMAT_2.md): the server receives
+          // the credential derived from the username and password, never the
+          // password itself.
           const formData = new FormData(signupForm);
-          formData.set("password", sha3_512(passwordField.value)); // hash the password
           formData.delete("confirmPassword"); // Remove the confirm password field
+          try {
+            formData.set(
+              "password",
+              await ClipCascadeLogin.deriveLoginCredential(
+                formData.get("username"),
+                passwordField.value
+              )
+            );
+          } catch (error) {
+            console.error("Error:", error);
+            alert("This browser could not prepare the password. Please try again.");
+            return;
+          }
 
           fetch(signupForm.action, {
             method: "POST",
