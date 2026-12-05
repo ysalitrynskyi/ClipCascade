@@ -201,10 +201,15 @@ jobs:
       - run: python -m compileall .
       - run: python -m unittest discover -s tests -v
       - run: python -m build
+      # Any advisory fails the build, except the few listed with a reason and a
+      # review date in scripts/pip-audit-gate.py. pip-audit exits non-zero when
+      # it finds something; the gate decides, and fails if no report was written.
       - name: Dependency audit (pip)
         run: |
-          python -m pip install pip-audit
-          python -m pip_audit -r requirements_linux.txt || true
+          python -m pip install pip-audit==2.10.1
+          python -m pip_audit -r requirements_linux.txt --strict --progress-spinner off \
+            -f json -o "$RUNNER_TEMP/pip-audit.json" || true
+          python ../../scripts/pip-audit-gate.py "$RUNNER_TEMP/pip-audit.json"
 
   container-scan:
     runs-on: ubuntu-latest
@@ -222,12 +227,9 @@ jobs:
         run: |
           sh ./mvnw -q -B -DskipTests package
           docker build -t clipcascade-server:test .
-      # 0.28.0 does not exist; the tags are v-prefixed. The job failed at
-      # "Set up job" on every run, so the scan never actually ran.
+      # HIGH and CRITICAL findings with a fix fail the build, in the OS packages
+      # and in the Java libraries inside the jar, unless .trivyignore lists them
+      # with a reason and a review date. publish.yml runs the same script on
+      # the images it pushes.
       - name: Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: clipcascade-server:test
-          format: table
-          exit-code: "0"
-          severity: CRITICAL,HIGH
+        run: bash scripts/trivy-scan.sh clipcascade-server:test
