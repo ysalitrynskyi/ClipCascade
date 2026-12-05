@@ -55,7 +55,14 @@ def _canonical_bytes(obj: dict) -> bytes:
 
 
 def load_or_create_identity(keyring_backend, service: str, account: str) -> DeviceIdentity:
-    """Load Ed25519 identity from keyring or create a new one."""
+    """
+    Load the Ed25519 identity from the keyring, or create and save a new one.
+
+    Raises when the keyring cannot be read or the new identity cannot be
+    saved: an identity that is not kept is replaced on the next start, and
+    every peer would then be asked to trust a new device. With no
+    keyring_backend at all the identity is a throwaway one (tests use this).
+    """
     raw = None
     if keyring_backend is not None:
         try:
@@ -95,7 +102,9 @@ def load_or_create_identity(keyring_backend, service: str, account: str) -> Devi
         try:
             keyring_backend.set_password(service, account, blob)
         except Exception as e:
-            logging.warning(f"Could not persist device identity: {e}")
+            raise RuntimeError(
+                f"Could not save the device identity to the OS keyring ({e})."
+            ) from e
     return identity
 
 

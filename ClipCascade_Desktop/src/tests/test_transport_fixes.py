@@ -709,8 +709,11 @@ class P2PMissingIdentityTests(unittest.TestCase):
     def _manager(self, is_login_phase):
         config = FakeConfig(os.urandom(32), "device-A")
         self.keyring = _BrokenKeyring()
-        config._keyring = lambda: self.keyring
+        config._open_keyring = lambda: self.keyring
         config._secret_account = lambda key: f"account:{key}"
+        return self._prepare(config, is_login_phase)
+
+    def _prepare(self, config, is_login_phase):
         manager = seams._bare_p2p(config)
         manager._identity = None
         manager.permanent_failure = None
@@ -780,6 +783,35 @@ class P2PMissingIdentityTests(unittest.TestCase):
         self.assertIsNotNone(identity)
         self.assertIsNone(manager.permanent_failure)
         self.assertEqual(manager.config.data["device_id"], identity.device_id)
+
+    def test_without_a_credential_store_no_unsaved_identity_is_made(self):
+        # A real Config on a machine with no Secret Service or KWallet. An
+        # identity made there could not be saved, so each start would show
+        # every peer a new device; P2P reports the missing store instead.
+        from core.config import Config
+        from utils import secret_storage
+
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        config = Config(file_name=os.path.join(directory, "DATA"))
+        manager = self._prepare(config, is_login_phase=False)
+        with patch.object(
+            secret_storage, "backend", side_effect=RuntimeError("no credential store")
+        ), self.assertLogs(level=logging.ERROR) as logs:
+            results = [manager._identity_or_none() for _ in range(3)]
+        self.assertEqual(results, [None, None, None])
+        self.assertIsNone(manager._identity)
+        self.assertIn("keyring", manager.permanent_failure)
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(len(manager.notification_manager.wait_for(1)), 1)
+
+    def test_an_identity_that_cannot_be_saved_is_not_used(self):
+        manager = self._manager(is_login_phase=False)
+        self.keyring.get_password = lambda service, account: None
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(manager._identity_or_none())
+        self.assertIsNone(manager._identity)
+        self.assertIn("could not be used", manager.permanent_failure)
 
     def test_transport_stops_retrying_a_permanent_failure(self):
         config = FakeConfig(os.urandom(32), "device-A", server_mode="P2P")

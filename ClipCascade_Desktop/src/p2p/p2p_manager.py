@@ -343,7 +343,10 @@ class P2PManager(ReconnectMixin, WSInterface):
         if self._identity is not None:
             return self._identity
         ensure_device_id(self.config.data)
-        keyring = self.config._keyring()
+        # _open_keyring raises when there is no credential store at all, where
+        # _keyring() returns None. An identity made without a store is never
+        # saved, so every start would show each peer a new device to trust.
+        keyring = self.config._open_keyring()
         account = f"{self.config._secret_account('device_identity')}"
         self._identity = load_or_create_identity(
             keyring, Config.KEYRING_SERVICE, account
