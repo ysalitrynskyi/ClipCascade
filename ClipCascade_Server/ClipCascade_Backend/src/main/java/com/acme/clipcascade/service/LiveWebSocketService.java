@@ -166,7 +166,8 @@ public class LiveWebSocketService {
     private void disconnect(WebSocketSession session) {
         try {
             session.close(new CloseStatus(1008, "Session revoked"));
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
+            // One socket that cannot be closed must not keep the rest open.
             logger.warn("Could not close a WebSocket connection whose login ended", ex);
         }
     }
