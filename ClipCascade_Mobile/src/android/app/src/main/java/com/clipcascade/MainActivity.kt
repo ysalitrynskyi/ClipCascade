@@ -148,12 +148,16 @@ class MainActivity : ReactActivity() {
 
         // Quick Settings tile / explicit capture intent
         if (ClipboardTileService.ACTION_CAPTURE_CLIPBOARD == intent.action) {
+            // Buffer first: on a cold start there is no React context to
+            // receive the event, and the sync service may not be connected.
+            // JavaScript collects the request when it can send.
+            PendingCapture.request()
             try {
                 reactInstanceManager.currentReactContext
                     ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit("CAPTURE_CLIPBOARD_NOW", null)
             } catch (e: Exception) {
-                Log.d(TAG, "Clipboard capture skipped: JavaScript is not ready", e)
+                Log.d(TAG, "Clipboard capture buffered until JavaScript initializes", e)
             }
         }
     }

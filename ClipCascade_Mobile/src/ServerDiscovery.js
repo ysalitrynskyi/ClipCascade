@@ -22,6 +22,15 @@ export async function discoverServer(saved, fetchRequest = fetch, signal) {
         method: 'GET', credentials: 'include', signal: controller.signal,
         headers: {'Cache-Control': 'no-cache'},
       });
+      // A dead session answers with 401/403, or with a redirect to the login
+      // page that fetch follows and reports as an ordinary 200.
+      const finalUrl = String(response.url || '').split(/[?#]/)[0];
+      if (response.status === 401 || response.status === 403 || finalUrl === base + '/login') {
+        const error = new Error('The server no longer accepts this session');
+        error.status = response.status;
+        error.sessionExpired = true;
+        throw error;
+      }
       if (!response.ok) {
         const error = new Error(`Server discovery failed (${response.status})`);
         error.status = response.status;
