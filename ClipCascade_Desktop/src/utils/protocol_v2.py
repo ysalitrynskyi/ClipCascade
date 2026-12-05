@@ -158,12 +158,16 @@ def wrap_outbound(
     cipher_enabled: bool = False,
 ) -> dict[str, Any]:
     """Build a v2 transport envelope. Encrypts payload when cipher is enabled."""
+    if cipher_enabled and cipher_manager is None:
+        # Fail closed: returning an envelope here would put the clipboard on
+        # the wire in plaintext while the user has encryption switched on.
+        raise ValueError("Encryption is enabled but no cipher is configured")
     device_id = ensure_device_id(config_data)
     counter = next_counter(config_data)
     ts_ms = int(time.time() * 1000)
 
     wire_payload = payload
-    if cipher_enabled and cipher_manager is not None:
+    if cipher_enabled:
         # Bind metadata inside ciphertext (compatible with mobile protocolV2.js).
         inner = json.dumps(
             {

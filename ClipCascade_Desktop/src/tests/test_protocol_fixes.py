@@ -158,5 +158,24 @@ class SendCounterFloorTests(unittest.TestCase):
             unwrap_inbound(envelopes[0], replay_cache=cache)
 
 
+class WrapFailsClosedTests(unittest.TestCase):
+    def test_cipher_enabled_without_a_cipher_raises(self):
+        store = {"device_id": "dev", "send_counter": 41}
+        with self.assertRaises(ValueError):
+            wrap_outbound(
+                payload="secret", payload_type="text", config_data=store,
+                cipher_manager=None, cipher_enabled=True,
+            )
+        # Nothing was issued for the message that was never built.
+        self.assertEqual(store["send_counter"], 41)
+
+    def test_cipher_disabled_still_wraps_plaintext(self):
+        envelope = wrap_outbound(
+            payload="plain", payload_type="text",
+            config_data={"device_id": "dev", "send_counter": 0},
+        )
+        self.assertEqual(envelope["payload"], "plain")
+
+
 if __name__ == "__main__":
     unittest.main()
