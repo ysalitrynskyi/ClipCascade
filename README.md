@@ -25,12 +25,20 @@ prebuilt multi-arch server image. The changes are proposed upstream in
 | Published port | `0.0.0.0` | `CC_BIND_ADDRESS`, defaulting to loopback |
 | CSP | Inline scripts allowed | `script-src 'self'`, no inline scripts |
 | Clipboard protocol | v1, no replay protection | v2 — device id, counter and timestamp bound inside the ciphertext |
-| Client secrets | Plaintext on disk | OS keyring (desktop), Keychain/Keystore (mobile) |
+| Client secrets | Plaintext on disk | OS keyring (desktop, platform store only), Keychain/Keystore (mobile) |
+| Cleartext HTTP | Any server | Only loopback, private LAN and Tailscale addresses, after a strict server-URL check |
+| Received file names | Path separators refused, everything else used as sent | Cleaned so they are safe on every OS (reserved Windows names, control and bidirectional-text characters, overlong names); at most 1000 files per item |
 | Android capture | Needed `READ_LOGS` / overlay | Share sheet, QS tile, notification action — no such permission |
-| Server image | Docker Hub, amd64 | GHCR, `linux/amd64` + `linux/arm64` |
+| Server image | Docker Hub, amd64 | GHCR, `linux/amd64` + `linux/arm64`, scanned before it is pushed |
+| Releases | No checksums or provenance | Built from the tag and published only after the full test suite passes on that commit; `SHA256SUMS` and signed build provenance for every file and image |
 
-Full detail: [`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md). What is deliberately **not** done:
-[`HARDENING_NEXT_STEPS.md`](HARDENING_NEXT_STEPS.md).
+Unchanged from upstream, and worth knowing before you pick a server: the server receives a fast
+hash of the same password your encryption key is derived from, so whoever runs it can try to
+guess that password offline. Use a long random password on a server you run yourself; see
+[the password section](SECURITY_SELF_HOST.md#what-the-server-learns-from-your-password).
+
+Full detail: [`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md). What changed in each release and
+what is deliberately **not** done: [`HARDENING_NEXT_STEPS.md`](HARDENING_NEXT_STEPS.md).
 
 ---
 
@@ -49,17 +57,26 @@ cp .env.tailscale-ghcr.example .env
 #   CC_SERVER_DB_PASSWORD  "<file password> <user password>" — the space is part of it
 #   CC_INITIAL_ADMIN_PASSWORD  first boot only
 
+# The data volume is declared external, so Compose never creates it (or
+# deletes it with `down -v`). Create it once:
+docker volume create clipcascade-data
+
 docker compose -f docker-compose.tailscale-ghcr.yml --env-file .env pull
 docker compose -f docker-compose.tailscale-ghcr.yml --env-file .env up -d
 curl -sS http://<CC_BIND_ADDRESS>:8080/health   # -> OK
 ```
 
+For production, pin `CLIPCASCADE_IMAGE` in `.env` to a release tag such as
+`ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2` instead of `latest`.
+
 `ghcr.io/ysalitrynskyi/clipcascade:latest` runs on `linux/amd64` and `linux/arm64`, so x86 servers, Ampere VMs
 and Raspberry Pi hosts all work.
 
 Other topologies (Postgres, external broker, plain loopback) are in
-[`ClipCascade_Server/docker-compose/`](ClipCascade_Server/docker-compose). All of them default to a
-loopback bind; set `CC_BIND_ADDRESS` to expose the server deliberately rather than by accident.
+[`ClipCascade_Server/docker-compose/`](ClipCascade_Server/docker-compose). They bind to loopback
+unless `CC_BIND_ADDRESS` is set, so the server is exposed deliberately rather than by accident.
+The Tailscale GHCR file above and the migration file have no default: they refuse to start until
+`CC_BIND_ADDRESS` is set.
 
 **Already running the upstream image?** Read
 [`docs/MIGRATE_EXISTING_DOCKER.md`](docs/MIGRATE_EXISTING_DOCKER.md) first. Two things bite: the
@@ -75,15 +92,21 @@ open a port to the internet. See [`docs/TAILSCALE.md`](docs/TAILSCALE.md).
 
 ## Clients
 
-> **Clients must be built from this fork.** Protocol v2 is enforced end to end, and the fix that
-> makes it work over the default transport is client-side — so an upstream client build will not
-> sync against this server, and vice versa. This fork does **not** publish prebuilt client
-> binaries; build from source as below.
+> **Use clients from this fork.** Protocol v2 is enforced end to end, and the fix that makes it
+> work over the default transport is client-side — so an upstream client build will not sync
+> against this server, and vice versa.
+
+Each [release](https://github.com/ysalitrynskyi/ClipCascade/releases) carries the Windows `.exe`,
+the Apple silicon macOS `.zip`, an Android APK (debug-signed unless the release notes say
+otherwise), the Linux desktop source archive and the server jar, with a `SHA256SUMS` file and a
+signed build provenance attestation for each; [`docs/SIGNING.md`](docs/SIGNING.md) shows how to
+check them. If a platform build failed, the release notes list what is missing. Or build from
+source as below.
 
 ### Desktop (Windows, macOS, Linux)
 
 Prebuilt Windows (`.exe`) and Apple silicon macOS builds are attached to each
-[release](https://github.com/ysalitrynskyi/ClipCascade/releases). There is **no Intel macOS
+release. There is **no Intel macOS
 build**: GitHub is retiring the Intel runner image and it never picks up a job, and PyInstaller
 cannot cross-build from Apple silicon. On an Intel Mac, and on Linux, run from source.
 
@@ -97,7 +120,7 @@ python main.py
 
 Secrets are stored in the OS keyring, so a keyring backend must be available — on a headless Linux
 box install `gnome-keyring` or `kwallet` first. Without one the client refuses to write secrets to
-disk rather than storing them in plaintext.
+disk rather than storing them in plaintext, and it refuses plaintext keyring backends too.
 
 Linux needs a few system packages and has some well-known pitfalls; the dependency and
 troubleshooting steps below are unchanged from upstream and still apply.
@@ -425,13 +448,14 @@ follows further down.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `CC_SERVER_DB_PASSWORD` | *(none)* | **Required** for an on-disk H2 database; the server refuses to start without it. Format is `<file password> <user password>` — the space is part of the value, because the datasource uses `CIPHER=AES`. Upstream shipped a baked-in default, which also meant the "encrypted" file had a publicly known key. |
+| `CC_SERVER_DB_PASSWORD` | *(none)* | **Required** for an on-disk H2 database; the server refuses to start without it. Format is `<file password> <user password>` — the space is part of the value, because the datasource uses `CIPHER=AES`. The placeholder from the example files is refused. Upstream shipped a baked-in default, which also meant the "encrypted" file had a publicly known key; that value is refused for a new database and accepted only to open an existing upstream one during migration. |
 | `CC_ALLOWED_ORIGINS` | `http://localhost:8080` | Exact origins, comma separated. **`*` refuses to start**: it is applied verbatim to both WebSocket endpoints, so any page a logged-in user visits could open a socket with their cookie and read their clipboard. |
 | `CC_BIND_ADDRESS` | `127.0.0.1` | Host address the container publishes on. Loopback by default so a server is never exposed on every interface by accident — set it to a tailnet or LAN address to reach it from other machines. |
 | `CC_TRUSTED_PROXY_CIDRS` | *(unset)* | Only set this behind a reverse proxy you control, and keep it as narrow as possible — ideally the single proxy host, e.g. `172.18.0.2/32`. When unset, forwarded headers are ignored entirely and the socket peer is authoritative. **Never include a range containing clients**: everything inside it is trusted to declare who it is forwarding for, so a client in that range can choose the address brute-force lockout keys on. |
 | `CC_FORWARDED_HEADER` | `X-Forwarded-For` | Which forwarding header to read, and only from a trusted proxy. Change it only if your proxy uses a different one, and make sure that proxy overwrites it on every request. |
 | `CC_SESSION_TIMEOUT` | `1440m` (24h) | Upstream defaulted to roughly a year. Set it back to `525960m` if you would rather not sign in daily. |
 | `CC_UPDATE_CHECK_ENABLED` | `true` | Set `false` to stop the server contacting GitHub for version checks — worth doing on an airgapped or private-mesh install. |
+| `CC_MAX_MESSAGE_SIZE_IN_MiB` | `1` | The Tailscale GHCR and migration files set 100 so images and files sync, with more memory to match. The server buffers a whole message per WebSocket session, so a larger limit costs memory and lets any logged-in account make the server hold that much; see [`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md#server-deployment). |
 
 #### Important Security Notice:
 **Set a strong initial admin password before first startup, then change it immediately after logging in** to prevent unauthorized access.
@@ -613,7 +637,9 @@ Specifies the duration before user sessions expire, using minute-based formattin
 <br><br>
 <strong>Default:</strong> <code>1440m</code> (1 day).
 <br><br>
-Sessions are lost on server restart unless <code>CC_SESSION_PERSISTENCE_ENABLED</code> is enabled.
+A session that has not logged in yet expires after about 30 minutes; the timeout applies from login. An open WebSocket keeps its session from expiring while idle, and closes when the session ends.
+<br><br>
+Sessions are lost on server restart unless <code>CC_SESSION_PERSISTENCE_ENABLED</code> is enabled; clients with a saved login then log in again by themselves.
 </td>
 <td>1440m</td>
 </tr>
@@ -717,10 +743,10 @@ Specifies the username for the database connection.
 Defines the password used for encrypting the user database.
 <br><br>
 <strong>Note:</strong><br>
-- (H2) Change the default password to secure values in the format <code>&lt;file password&gt; &lt;user password&gt;</code> before the first server start, especially when <code>CC_SESSION_PERSISTENCE_ENABLED</code> is enabled, since login sessions are stored in the database.<br>
+- (H2) Required, in the format <code>&lt;file password&gt; &lt;user password&gt;</code>, with two strong values. The server refuses to start without it, in another format, or with the placeholder from the example files. It also refuses upstream's public default for a new database; that value is accepted only to open an existing upstream database during migration (see <a href="docs/MIGRATE_EXISTING_DOCKER.md">docs/MIGRATE_EXISTING_DOCKER.md</a>), and should be rotated afterwards.<br>
 - Keep the same value across restarts, upgrades, and migrations when reusing the database. Changing this variable alone does not update the existing database's password.
 </td>
-<td>QjuGlhE3uwylBBANMkX1 o2MdEoFgbU5XkFvTftky</td>
+<td><em>(none — required)</em></td>
 </tr>
 
 <!-- 21 -->
@@ -883,7 +909,7 @@ Defines the STOMP broker password for external message handling.
   <td>
     Keeps login sessions across server restarts in the existing H2 or PostgreSQL database. Requires persistent database storage (the <code>/database</code> volume for Docker's default H2 setup).
     <br><br>
-    Sessions still follow <code>CC_SESSION_TIMEOUT</code>. Starting the server with persistence disabled deletes previously saved sessions.
+    Sessions still follow <code>CC_SESSION_TIMEOUT</code>; expired ones are removed every minute. Starting the server with persistence disabled deletes previously saved sessions.
   </td>
   <td>false</td>
 </tr>
@@ -915,7 +941,7 @@ Defines the STOMP broker password for external message handling.
 - Logs (`clipcascade_log.log`) are stored in the installation directory on Windows and Linux, and in `<current user>/Library/Application Support/ClipCascade/` on macOS. These logs allow you to review application activity and are automatically reset each time the application is reopened, preventing indefinite growth.
 - The `DATA` file stores settings and user details, enabling the app to retain this information across both restarts and updates.
 - On Linux and macOS, ClipCascade holds an operating-system lock on `ClipCascade.lock` to allow only one instance at a time. The file remains after exit; the lock is released when the process exits, including after a crash.
-- Desktop and Android check for updates at startup and once a day while running, retrying failed checks after an hour. Update status remains visible in the tray/menu or Android home screen. Alerts appear once per new version each app session; Android uses a popup while the app is active or a notification in the background.
+- While update notifications are on (the default), desktop and Android check for updates at startup and once a day while running, retrying failed checks after an hour, by fetching this fork's `version.json` from GitHub. Update status is visible in the tray/menu or Android home screen. Alerts appear once per new version each app session; Android uses a popup while the app is active or a notification in the background. Nothing else is fetched at startup; the Donate / Support entry fetches its link only when clicked. See [Known network egress](SECURITY_SELF_HOST.md#known-network-egress).
 
    <table>
     <tr>
@@ -939,20 +965,20 @@ Connection status notifications appear on the main login screen, outside advance
 Device preferences save as you change them, without requiring a successful login: notification settings, local clipboard size limit, send/receive clipboard, image/file sharing, password-storage preference, the default download folder on desktop and Android, and Android startup/periodic checks. Server address, credentials, encryption settings, and custom CA configuration are saved after successful login.
 
 - **Local clipboard size limit**: If the app crashes or stops unexpectedly, it may be due to receiving clipboard content exceeding the platform's maximum size limit. Set a local limit to test a suitable threshold for your device; it applies to incoming and outgoing clipboard content alongside server and platform limits. The local limit measures the original content size, excluding encoding and encryption overhead. On the desktop login window and Android, choose **Bytes**, **KiB**, **MiB**, or **GiB**. Decimal values such as `1.5 MiB` are supported and rounded to the nearest byte; 1 KiB = 1024 bytes. Leave the value blank or select **No local limit** to remove the local limit. The Linux CLI accepts an integer byte count, or a blank value for no local limit. The server's `CC_MAX_MESSAGE_SIZE_IN_BYTES` setting can also set a limit below 1 MiB.
-- **Store Password Locally (not recommended)**: Enable this option if you frequently encounter session logouts. While the app stores session cookies for an extended period, a server restart may prompt a re-login unless the server enables session persistence. If re-entering the password becomes tedious, you can use this option to store your password locally for convenience. Disabling this option immediately clears the saved password.
+- **Store Password Locally (not recommended)**: Stores the password itself on the device. It is rarely needed: when the server ends a session, for example after a restart without session persistence, the app logs in again by itself with its saved login, waiting about 5 s, 15 s and 60 s, then every 5 minutes, and asks you to sign in only if the server refuses that login. Disabling this option immediately clears the saved password.
    > Note: This option will only work if encryption is disabled, as encryption requires the raw password to generate a password hash.
 - **Send Clipboard**: Share clipboard changes from this device. Enabled by default. Disable it to stop sending while still receiving updates if **Receive Clipboard** is enabled.
 - **Receive Clipboard**: Apply clipboard updates from other devices. Enabled by default. Disable it to stop receiving while still sharing local changes if **Send Clipboard** is enabled. Both options are available on desktop and Android; enable both for two-way sync or disable both to pause clipboard syncing on this device.
 - **Enable Image Sharing and Enable File Sharing**: Enabling these options allows the app to send images or files when **Send Clipboard** is enabled. These options do not block incoming images or files; incoming content is controlled by **Receive Clipboard**.
 - **Enable encryption (recommended)**: Enabling this option activates end-to-end encryption for clipboard data. This ensures that all clipboard content is encrypted before leaving your device. Refer to the section below on E2E encryption for detailed instructions on how it works and how to configure the encryption salt and key derivation iterations.
 
-- **Custom CA certificate bundle**: Use a PEM/CRT certificate bundle when your server uses a private/internal CA (for example, corporate PKI). Leave it empty to use default public CA/OS trust. The bundle affects HTTPS/WSS verification only; cleartext HTTP/WS is still limited to loopback, private and Tailscale addresses, and TLS certificate and hostname verification remain enabled.
+- **Custom CA certificate bundle**: Use a PEM/CRT certificate bundle when your server uses a private/internal CA (for example, corporate PKI). Leave it empty to use default public CA/OS trust. The bundle affects HTTPS/WSS verification only; cleartext HTTP/WS is still limited to the hosts in the [cleartext allow-list](SECURITY_SELF_HOST.md#cleartext-http-allow-list), and TLS certificate and hostname verification remain enabled.
 
   **Desktop:** Enter the path to a PEM file containing your root CA or certificate chain, or use **Browse…** to select it. The picker offers PEM/CRT filters and an **All files** option; the bundle must contain PEM-encoded certificates. Cancelling keeps the current path unchanged. Use the **trash button** to remove the path and log in to use default certificate verification.
 
   **Android:** Tap **Import** to select a certificate bundle (up to 1 MiB). The app saves a copy after successful login and restores it for background connections. Imported certificates are trusted alongside system CAs only for the configured server hostname; other hostnames use system trust. Tap **Replace** to import another bundle, or **Remove** and log in to return to system trust only.
 
-- **Notify when an update is available**: Enabled by default on desktop and Android. Disable it to stop update alerts; update checks and the visible update status remain available.
+- **Notify when an update is available**: Enabled by default on desktop and Android. Disable it to stop update checks altogether: while it is off the app does not contact GitHub for version information, so no new update status appears.
 - **Notify when downloads finish**: Enabled by default on desktop and Android, under advanced notification settings. Disable it to hide successful-download notifications. Saving progress, visible download results, and failure feedback remain available. Desktop does not show a separate download-start notification. Changes save immediately.
 - **Show connection status notifications**: Receive alerts when the WebSocket connection is lost or restored. Available on desktop and Android; enabled by default on desktop and disabled by default on Android. This setting is on the main login screen, outside advanced settings.
 
@@ -964,7 +990,7 @@ Device preferences save as you change them, without requiring a successful login
 
 #### Desktop (Specific):
 
-- **Credential storage**: This fork always keeps the password hash, session cookies and encryption key in the OS credential store (Windows Credential Manager, macOS Keychain, or a Linux Secret Service keyring); there is no option to store them in the local `DATA` file. If the store refuses a secret, the app keeps the value it already had on disk rather than writing a new plaintext one.
+- **Credential storage**: This fork always keeps the password hash, session cookies and encryption key in the OS credential store (Windows Credential Manager, macOS Keychain, or a Linux Secret Service keyring); there is no option to store them in the local `DATA` file, and a plaintext keyring backend (for example one chosen through `PYTHON_KEYRING_BACKEND`) is refused. Credentials that upstream 3.5.x saved in the keyring are migrated on first start. If the store refuses a secret, the app keeps the value it already had on disk rather than writing a new plaintext one.
    > Note: On Linux, starting before OS login may leave the credential service unavailable, and a locked keyring may require an unlock popup after login. On macOS, an updated app may ask you to allow Keychain access again.
 
   If saved login data cannot be accessed at startup, choose **Retry** to try again, **Sign in** to log in manually, or **Exit** to close the app. Retrying may show an unlock or permission prompt.
@@ -983,11 +1009,22 @@ Device preferences save as you change them, without requiring a successful login
 
 ### 🔒 End-to-End Encryption Configuration for Clipboard Data
 
-When encryption is enabled, clipboard data is encrypted directly on the client devices, ensuring true end-to-end encryption. The server does not store the encryption key, offering maximum security for your data.
+When encryption is enabled, clipboard data is encrypted directly on the client devices with AES-256-GCM. The server never receives the encryption key.
+
+> **The key is only as strong as your password, and the server sees a fast hash of it.** At
+> login the client sends the server an unsalted SHA3-512 hash of your password, and the key is
+> derived from that same password (PBKDF2-SHA256, 664,937 rounds by default, salted with your
+> username, the password and the optional encryption salt). Whoever runs or compromises the
+> server, or can read the login request, can therefore test password guesses offline at SHA3
+> speed, skipping the PBKDF2 cost, and a guessed password decrypts everything they recorded.
+> There is no forward secrecy. Run your own server and use a long random password (five or more
+> random words, or 20 or more random characters). This is upstream's design; separate login and
+> encryption derivations are planned for a later release. Details:
+> [`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md#what-the-server-learns-from-your-password).
 
 Enabling the encryption option is all that's needed to activate encryption by default. However, advanced users have the option to further customize the encryption process by adjusting the following parameters:
 
-- **Encryption salt**: An optional string used as an additional input in the hashing process. For example, you could use a unique string like `"myCustomSalt123"` to enhance encryption security.
+- **Encryption salt**: An optional string used as an additional input in the hashing process. It is never sent to the server, so a long random salt (not a guessable word like `"myCustomSalt123"`), set identically on every device, keeps the key out of reach of a server that recovers your password.
   
 - **Key derivation iterations**: An integer that specifies the number of hashing iterations. Increasing the number of iterations strengthens encryption by making it more computationally demanding. You can increase the default value of 664,937 to a higher number, such as 1,000,000, to boost security.
 
@@ -1166,9 +1203,10 @@ Before proposing changes here, run the suites:
 
 ```bash
 python3 scripts/check-versions.py
-cd ClipCascade_Desktop/src && python -m unittest discover -s tests
-cd ClipCascade_Mobile/src   && npx jest --watchAll=false && npx eslint .
-cd ClipCascade_Server/ClipCascade_Backend && ./mvnw test
+python3 -m unittest discover -s scripts/tests
+(cd ClipCascade_Desktop/src && python -m unittest discover -s tests)
+(cd ClipCascade_Mobile/src && npx jest --watchAll=false && npx eslint .)
+(cd ClipCascade_Server/ClipCascade_Backend && ./mvnw test)
 ```
 
 ## 📦 Versioning
@@ -1191,6 +1229,10 @@ Example versioning:
 - **1.0.0**: Initial release.
 - **1.1.0**: Added new features, backward compatible.
 - **2.0.0**: Major changes, **not backward compatible**.
+
+This fork tags its releases `vX.Y.Z-hardened.N`: `X.Y.Z` is the upstream release it is based on
+and must equal `release` in [`version.json`](version.json), and `N` counts this fork's releases on
+that base. The release workflow refuses any other tag.
 
 
 ## License
