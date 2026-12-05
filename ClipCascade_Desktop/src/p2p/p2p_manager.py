@@ -24,7 +24,10 @@ from utils.ssl_helper import websocket_sslopt_for_config
 from utils.websocket_redirects import disable_handshake_redirects
 from utils.aioice_compat import install_stun_retry_guard
 from utils.protocol_v2 import (
+    CLOCK_SKEW_NOTICE,
+    ClockSkewRejected,
     ReplayCache,
+    claim_clock_skew_notice,
     decrypt_legacy_blob,
     ensure_device_id,
     is_nested_envelope,
@@ -1324,6 +1327,9 @@ class P2PManager(ReconnectMixin, WSInterface):
 
     def _receive(self, frame: any, peer_id=None) -> str:
         generation = self._send_generation
+        # When this message started to arrive. For a fragmented transfer it is
+        # replaced below by the arrival time of the first fragment.
+        received_at_ms = int(time.time() * 1000)
         try:
             # Only JSON text messages can carry a protocol v2 envelope. A binary
             # (CCB1) message would skip replay, timestamp and metadata-binding
@@ -1424,6 +1430,7 @@ class P2PManager(ReconnectMixin, WSInterface):
                     if metadata["index"] == metadata["totalFragments"] - 1:
                         if all(s != "" for s in entry["fragments"]):
                             payload = "".join(entry["fragments"])
+                            received_at_ms = entry["received_at_ms"]
                             self._forget_fragment(metadata["id"])
                         else:
                             self.reset_receiving_fragments()
@@ -1440,6 +1447,9 @@ class P2PManager(ReconnectMixin, WSInterface):
                         self._stream_received_bytes[metadata["id"]] = received
                     self.receiving_fragments[metadata["id"]] = {
                         "last_received_at": time.monotonic(),
+                        # The clock-skew check uses this, not the time the last
+                        # fragment lands: a long transfer is not a stale one.
+                        "received_at_ms": received_at_ms,
                         "peer": peer_id, "type": payload_type, "generation": generation,
                         "fragments": [""] * metadata["totalFragments"],
                     }
@@ -1452,9 +1462,11 @@ class P2PManager(ReconnectMixin, WSInterface):
                 return
 
             try:
-                payload, payload_type = self._unwrap_received(payload, payload_type)
+                payload, payload_type = self._unwrap_received(payload, payload_type, received_at_ms)
             except ValueError as e:
                 logging.warning(f"Rejected inbound P2P message: {e}")
+                if isinstance(e, ClockSkewRejected):
+                    self._notify_clock_skew_once()
                 return
 
             payload = self.clipboard_manager.decode_inbound_content(payload, payload_type)
@@ -1479,7 +1491,22 @@ class P2PManager(ReconnectMixin, WSInterface):
             self.reset_receiving_fragments()
             logging.error(f"Failed to receive data: {e}")
 
-    def _unwrap_received(self, payload: str, payload_type: str) -> tuple[str, str]:
+    def _notify_clock_skew_once(self) -> None:
+        """Tell the user, once per run, that a device's clock is wrong."""
+        if not claim_clock_skew_notice():
+            return
+        # Off the event loop: showing a notification can block for seconds.
+        Thread(
+            target=self.notification_manager.notify,
+            kwargs={
+                "title": f"{APP_NAME}: Clipboard Update Rejected ⚠️",
+                "message": CLOCK_SKEW_NOTICE,
+            },
+            daemon=True,
+        ).start()
+
+    def _unwrap_received(self, payload: str, payload_type: str,
+                         received_at_ms: Optional[int] = None) -> tuple[str, str]:
         """
         Authenticate a reassembled message. Raises ValueError when it is refused.
 
@@ -1503,6 +1530,7 @@ class P2PManager(ReconnectMixin, WSInterface):
                 replay_cache=self.replay_cache,
                 local_device_id=self.config.data.get("device_id") or None,
                 allow_legacy_v1=allow_legacy,
+                received_at_ms=received_at_ms,
             )
         if not allow_legacy:
             raise ValueError(

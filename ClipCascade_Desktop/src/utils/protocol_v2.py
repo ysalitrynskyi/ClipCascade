@@ -37,9 +37,37 @@ GCM_NONCE_MIN_BYTES = 12
 GCM_NONCE_MAX_BYTES = 16
 _STRICT_BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 
+CLOCK_SKEW_NOTICE = (
+    "A clipboard update from another device was rejected because the devices' "
+    "clocks differ by more than 10 minutes. Check the date and time settings."
+)
+
 
 class LegacyMessageRejected(ValueError):
     """A message without protocol v2 protections was refused (no opt-in)."""
+
+
+class ClockSkewRejected(ValueError):
+    """A message's timestamp is outside the allowed clock-skew window."""
+
+
+_skew_notice_lock = threading.Lock()
+_skew_notice_claimed = False
+
+
+def claim_clock_skew_notice() -> bool:
+    """
+    True for the first caller in this process, False afterwards.
+
+    Both transports share it, so the user is told about a clock problem once
+    per run however many messages are refused and whichever transport is live.
+    """
+    global _skew_notice_claimed
+    with _skew_notice_lock:
+        if _skew_notice_claimed:
+            return False
+        _skew_notice_claimed = True
+        return True
 
 
 def _strict_base64(value, field: str) -> bytes:
@@ -381,11 +409,17 @@ def unwrap_inbound(
     replay_cache: Optional[ReplayCache] = None,
     local_device_id: Optional[str] = None,
     allow_legacy_v1: bool = False,
+    received_at_ms: Optional[int] = None,
 ) -> tuple[str, str]:
     """
     Parse inbound message (v1 or v2). Returns (payload, payload_type).
 
     Raises ValueError on replay, bad binding, or malformed envelope.
+
+    received_at_ms is when the message started to arrive (unix milliseconds).
+    A transport that reassembles fragments passes the arrival time of the
+    first one, so a slow transfer is judged by when it was sent, not by how
+    long it took to deliver. Defaults to now.
 
     v1 carries no counter, timestamp, or metadata binding, so accepting it
     lets anyone who can inject into the transport strip the "v" field and
@@ -427,9 +461,9 @@ def unwrap_inbound(
     if ts_ms is None:
         raise ValueError("Invalid timestamp")
 
-    now = int(time.time() * 1000)
+    now = received_at_ms if received_at_ms is not None else int(time.time() * 1000)
     if abs(now - ts_ms) > MAX_CLOCK_SKEW_MS:
-        raise ValueError("Message timestamp outside allowed skew")
+        raise ClockSkewRejected("Message timestamp outside allowed skew")
 
     if local_device_id and sender == local_device_id:
         raise ValueError("Ignoring self-originated message")

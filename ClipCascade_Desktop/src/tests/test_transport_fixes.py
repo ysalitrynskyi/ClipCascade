@@ -173,6 +173,111 @@ class StompLegacyOptInTests(unittest.TestCase):
         self.assertEqual(_delivered(manager), [("hello", "text")])
 
 
+def _aged_frame(key, age_ms, device_id="device-A"):
+    """A correctly bound v2 frame stamped age_ms in the past."""
+    config = FakeConfig(key, device_id)
+    real_time = time.time
+    with patch("time.time", side_effect=lambda: real_time() - age_ms / 1000):
+        envelope = wrap_outbound(
+            payload="late", payload_type="text", config_data=config.data,
+            cipher_manager=CipherManager(config), cipher_enabled=True,
+        )
+    return envelope
+
+
+class ClockSkewNoticeTests(unittest.TestCase):
+    def setUp(self):
+        _fresh_skew_notice(self)
+        self.key = os.urandom(32)
+
+    def test_notice_text_is_the_agreed_wording(self):
+        self.assertEqual(protocol_v2.CLOCK_SKEW_NOTICE, SPEC_SKEW_NOTICE)
+
+    def test_stomp_tells_the_user_once_per_run(self):
+        manager = _stomp_manager(FakeConfig(self.key, "device-B"))
+        with self.assertLogs(level=logging.WARNING) as logs:
+            for age in (11, 12, 13):
+                envelope = _aged_frame(self.key, age * 60 * 1000)
+                manager._receive(_frame(build_transport_frame(envelope, payload_type="text")))
+        self.assertEqual(_delivered(manager), [])
+        notices = manager.notification_manager.wait_for(1)
+        self.assertEqual(len(manager.notification_manager.settled()), 1)
+        self.assertEqual(notices[0][1], SPEC_SKEW_NOTICE)
+        # Every rejection is still logged.
+        self.assertEqual(sum("outside allowed skew" in line for line in logs.output), 3)
+
+    def test_inside_the_window_is_delivered_without_a_notice(self):
+        manager = _stomp_manager(FakeConfig(self.key, "device-B"))
+        envelope = _aged_frame(self.key, 9 * 60 * 1000)
+        manager._receive(_frame(build_transport_frame(envelope, payload_type="text")))
+        self.assertEqual(_delivered(manager), [("late", "text")])
+        self.assertEqual(manager.notification_manager.settled(), [])
+
+    def test_both_transports_share_one_notice(self):
+        stomp = _stomp_manager(FakeConfig(self.key, "device-B"))
+        p2p = seams._bare_p2p(FakeConfig(self.key, "device-B"))
+        p2p.notification_manager = _RecordingNotifier()
+        envelope = _aged_frame(self.key, 11 * 60 * 1000)
+        p2p._receive(json.dumps({"payload": json.dumps(envelope), "type": "text"}), "peer-A")
+        stomp._receive(_frame(build_transport_frame(
+            _aged_frame(self.key, 11 * 60 * 1000), payload_type="text"
+        )))
+        self.assertEqual(p2p.notification_manager.wait_for(1)[0][1], SPEC_SKEW_NOTICE)
+        self.assertEqual(stomp.notification_manager.settled(), [])
+        self.assertEqual(len(p2p.notification_manager.settled()), 1)
+
+
+class P2PFragmentedSkewTests(unittest.TestCase):
+    def setUp(self):
+        _fresh_skew_notice(self)
+        self.key = os.urandom(32)
+        self.sender = seams._bare_p2p(FakeConfig(self.key, "device-A"))
+        self.receiver = seams._bare_p2p(FakeConfig(self.key, "device-B"))
+        self.receiver.notification_manager = _RecordingNotifier()
+        self.channel = seams.FakeChannel()
+        self.sender.data_channels = {"peer-B": self.channel}
+
+    def _fragments(self, text):
+        asyncio.run(self.sender._send(text, "text"))
+        self.assertGreater(len(self.channel.sent), 1)
+        return list(self.channel.sent)
+
+    def _receive_at(self, body, offset_seconds):
+        real_time = time.time
+        with patch("time.time", side_effect=lambda: real_time() + offset_seconds):
+            self.receiver._receive(body, "peer-A")
+
+    def test_slow_transfer_is_judged_by_its_first_fragment(self):
+        text = "x" * 40000
+        bodies = self._fragments(text)
+        self._receive_at(bodies[0], 0)
+        # The rest lands eleven minutes later: slow, not stale.
+        for body in bodies[1:]:
+            self._receive_at(body, 11 * 60)
+        delivered = [
+            call.kwargs.get("content")
+            for call in self.receiver.clipboard_manager.content_to_clipboard.call_args_list
+        ]
+        self.assertEqual(delivered, [text])
+        self.assertEqual(self.receiver.notification_manager.settled(), [])
+
+    def test_transfer_that_starts_late_is_refused_and_the_user_is_told(self):
+        bodies = self._fragments("x" * 40000)
+        for body in bodies:
+            self._receive_at(body, 11 * 60)
+        self.receiver.clipboard_manager.content_to_clipboard.assert_not_called()
+        notices = self.receiver.notification_manager.wait_for(1)
+        self.assertEqual(notices[0][1], SPEC_SKEW_NOTICE)
+
+    def test_unfragmented_message_from_a_skewed_clock_is_refused(self):
+        self.channel.sent.clear()
+        asyncio.run(self.sender._send("short", "text"))
+        self.assertEqual(len(self.channel.sent), 1)
+        self._receive_at(self.channel.sent[0], -11 * 60)
+        self.receiver.clipboard_manager.content_to_clipboard.assert_not_called()
+        self.assertEqual(len(self.receiver.notification_manager.wait_for(1)), 1)
+
+
 class TrustStoreFileTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp()

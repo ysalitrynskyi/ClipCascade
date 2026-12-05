@@ -392,5 +392,139 @@ class LegacyRelayFrameTests(unittest.TestCase):
             decrypt_legacy_blob("{}", cipher_manager=self.cipher)
 
 
+class ClockSkewTests(unittest.TestCase):
+    def _envelope(self, ts):
+        return {
+            "v": 2, "type": "text", "senderDeviceId": "dev", "counter": 1,
+            "ts": ts, "payload": "x",
+        }
+
+    def test_skew_is_measured_at_the_receive_timestamp(self):
+        now = int(time.time() * 1000)
+        sent = now - 30 * 60 * 1000
+        # Sent half an hour ago, started arriving a second later: accepted,
+        # however long the transfer then took.
+        self.assertEqual(
+            unwrap_inbound(self._envelope(sent), received_at_ms=sent + 1000), ("x", "text")
+        )
+        with self.assertRaises(protocol_v2.ClockSkewRejected):
+            unwrap_inbound(self._envelope(sent))
+
+    def test_window_is_ten_minutes_either_way(self):
+        self.assertEqual(MAX_CLOCK_SKEW_MS, 600_000)
+        base = 1_780_000_000_000
+        for offset, accepted in ((599_000, True), (601_000, False), (-599_000, True), (-601_000, False)):
+            with self.subTest(offset=offset):
+                call = lambda: unwrap_inbound(  # noqa: E731
+                    self._envelope(base + offset), received_at_ms=base
+                )
+                if accepted:
+                    call()
+                else:
+                    with self.assertRaises(protocol_v2.ClockSkewRejected):
+                        call()
+
+    def test_skew_notice_is_claimed_once_per_process(self):
+        with patch.object(protocol_v2, "_skew_notice_claimed", False):
+            self.assertTrue(protocol_v2.claim_clock_skew_notice())
+            self.assertFalse(protocol_v2.claim_clock_skew_notice())
+            self.assertFalse(protocol_v2.claim_clock_skew_notice())
+
+
+def _load_previous_release():
+    """utils/protocol_v2.py as shipped in the previous release, or None."""
+    repo_path = "ClipCascade_Desktop/src/utils/protocol_v2.py"
+    try:
+        source = subprocess.run(
+            ["git", "show", f"{PREVIOUS_RELEASE}:{repo_path}"],
+            cwd=SRC_ROOT, capture_output=True, check=True, timeout=30,
+        ).stdout.decode("utf-8")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    spec = importlib.util.spec_from_loader("previous_release_protocol_v2", loader=None)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(source, f"{PREVIOUS_RELEASE}:{repo_path}", "exec"), module.__dict__)
+    return module
+
+
+class PreviousReleaseInteropTests(unittest.TestCase):
+    """Messages must cross between this build and the previous release."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.previous = _load_previous_release()
+        if cls.previous is None:
+            raise unittest.SkipTest(
+                f"commit {PREVIOUS_RELEASE} is not available (shallow clone or no git)"
+            )
+
+    def setUp(self):
+        self.cipher = _cipher()
+        self.texts = ["hello", "Grüße — 你好 \U0001f30d", "", "x" * 100_000, '{"payload": "json"}']
+
+    def _crossing(self, wrap_module, unwrap_module, cipher_enabled):
+        sender = {"device_id": "sender-device", "send_counter": 0}
+        cache = unwrap_module.ReplayCache()
+        for text in self.texts:
+            envelope = wrap_module.wrap_outbound(
+                payload=text, payload_type="text", config_data=sender,
+                cipher_manager=self.cipher, cipher_enabled=cipher_enabled,
+            )
+            # Through the relay frame and a JSON round trip, as on the wire.
+            frame = json.loads(json.dumps(
+                wrap_module.build_transport_frame(envelope, payload_type="text")
+            ))
+            received = unwrap_module.extract_transport_envelope(frame)
+            self.assertEqual(
+                unwrap_module.unwrap_inbound(
+                    received, cipher_manager=self.cipher, cipher_enabled=cipher_enabled,
+                    replay_cache=cache, local_device_id="receiver-device",
+                ),
+                (text, "text"),
+            )
+            with self.assertRaises(ValueError):
+                unwrap_module.unwrap_inbound(
+                    received, cipher_manager=self.cipher, cipher_enabled=cipher_enabled,
+                    replay_cache=cache, local_device_id="receiver-device",
+                )
+
+    def test_previous_release_to_this_build(self):
+        for cipher_enabled in (True, False):
+            with self.subTest(cipher_enabled=cipher_enabled):
+                self._crossing(self.previous, protocol_v2, cipher_enabled)
+
+    def test_this_build_to_previous_release(self):
+        for cipher_enabled in (True, False):
+            with self.subTest(cipher_enabled=cipher_enabled):
+                self._crossing(protocol_v2, self.previous, cipher_enabled)
+
+    def test_previous_release_accepts_the_floored_counter_after_small_ones(self):
+        # A peer still holds this device's small pre-upgrade counters.
+        cache = self.previous.ReplayCache()
+        now = int(time.time() * 1000)
+        for counter in (1, 2, 3):
+            self.assertTrue(cache.accept("sender-device", counter))
+        saved = set(protocol_v2._floored_device_ids)
+        protocol_v2._floored_device_ids.clear()
+        self.addCleanup(protocol_v2._floored_device_ids.update, saved)
+        sender = {"device_id": "sender-device", "send_counter": 3}
+        envelope = wrap_outbound(payload="after upgrade", payload_type="text", config_data=sender)
+        self.assertGreater(envelope["counter"], now * 1000)
+        self.assertEqual(
+            self.previous.unwrap_inbound(envelope, replay_cache=cache),
+            ("after upgrade", "text"),
+        )
+
+    def test_this_build_refuses_what_the_previous_release_refused(self):
+        legacy = {"payload": json.dumps(_blob(self.cipher, "old")), "type": "text"}
+        for module in (self.previous, protocol_v2):
+            with self.subTest(module=module.__name__):
+                with self.assertRaises(ValueError):
+                    module.unwrap_inbound(
+                        module.extract_transport_envelope(legacy),
+                        cipher_manager=self.cipher, cipher_enabled=True,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
