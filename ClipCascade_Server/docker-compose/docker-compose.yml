@@ -99,6 +99,12 @@ services:
       # # Default: 1440m  (1 day)
       # - CC_SESSION_TIMEOUT=1440m
 
+      # # ⚙️ How long a session that has not logged in is kept (the login page creates one).
+      # # Kept short so that visitors who never log in cannot pile up sessions.
+      # # A login page left open longer than this must be reloaded before signing in.
+      # # Default: 30m
+      # - CC_ANONYMOUS_SESSION_TIMEOUT=30m
+
       # # ⚙️ Keep login sessions across server restarts in the existing H2/PostgreSQL database.
       # # Requires persistent database storage (the /database volume above for H2).
       # # Disabling and starting the server deletes saved sessions. Use HTTPS and protect backups.
