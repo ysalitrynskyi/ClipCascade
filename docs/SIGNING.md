@@ -1,66 +1,103 @@
-# Release signing
+# Release signing and verification
 
-This document describes how to sign ClipCascade release artifacts for self-hosted and public builds.
+## Verify a download
 
-## Server (JAR / Docker)
+From `v3.5.1-hardened.2` on, every release is built by the release workflow from the commit the
+tag names, and only after the full CI suite has passed on that commit. Each release carries:
 
-- Prefer publishing Docker images by **digest** (`repo/image@sha256:…`) rather than mutable tags.
-- For JAR distribution, create a detached signature:
+- `SHA256SUMS`, one line per attached file;
+- a signed build provenance attestation for every file listed in `SHA256SUMS`.
 
-```bash
-# Example with cosign (keyless OIDC or local key)
-cosign sign-blob --yes ClipCascade-Server-JRE_21.jar > ClipCascade-Server-JRE_21.jar.sig
-cosign verify-blob --signature ClipCascade-Server-JRE_21.jar.sig ClipCascade-Server-JRE_21.jar
-```
+Every server image pushed to GHCR from then on has its own attestation, stored with the image.
+An attestation shows that this repository's workflow built the file, and from which commit. It
+says nothing about whether that code is free of bugs.
 
-- Optionally attach an SBOM produced in CI (`sbom-server.cdx.json`) next to the artifact.
-
-## Desktop (Windows / macOS / Linux)
-
-### Windows
-- Use an Authenticode certificate (EV recommended for SmartScreen).
-- Sign the PyInstaller/exe output with `signtool` after the build.
-- Timestamp with a trusted TSA.
-
-### macOS
-- Sign with a Developer ID Application certificate.
-- Notarize with Apple Notary Service.
-- Staple the notarization ticket to the `.app` / `.dmg`.
-
-### Linux
-- Publish a detached `sha256sum` and optionally a GPG signature of the wheel/tarball:
+Check downloaded files with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-sha256sum clipcascade-*.whl > SHA256SUMS
-gpg --detach-sign --armor SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing   # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify ClipCascade-Server-JRE_21.jar -R ysalitrynskyi/ClipCascade
 ```
+
+Check the server image, then pin its digest:
+
+```bash
+gh attestation verify oci://ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2 -R ysalitrynskyi/ClipCascade
+docker buildx imagetools inspect ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2   # prints the digest
+```
+
+A tag can be moved; a digest cannot. For production, set
+`CLIPCASCADE_IMAGE=ghcr.io/ysalitrynskyi/clipcascade@sha256:<digest>` in `.env`.
+
+## What CI checks before publishing
+
+- **Server image:** both platform images are scanned with Trivy before anything is pushed. The
+  scan covers the OS packages and the Java libraries inside the server jar. A HIGH or CRITICAL
+  finding that has a fix stops the publish, unless `.trivyignore` lists it with a reason and an
+  expiry date. After the push, the workflow checks that the pushed layers are the scanned ones.
+- **Desktop dependencies:** the Linux, Windows and macOS requirement sets are checked with
+  `pip-audit`; any finding fails CI unless `scripts/pip-audit-gate.py` lists it with a reason and
+  a review date.
+- **Mobile dependencies:** `npm audit` gates CI the same way (`scripts/npm-audit-gate.mjs`).
+- **SBOM:** every CI run keeps a CycloneDX SBOM of the server jar as the `sbom-server` workflow
+  artifact.
 
 ## Android
 
-- Use a dedicated upload keystore (never commit keystores).
-- Configure Gradle signing configs via environment variables / CI secrets:
+The release workflow signs the APK when the `release` environment holds an upload keystore.
+Without one it attaches a debug-signed `ClipCascade-debug.apk`, and the release notes say so.
+
+Local builds read the signing settings as Gradle properties, under the names
+`android/app/build.gradle` uses. Put them in `~/.gradle/gradle.properties`, never in the
+repository, then run `./gradlew assembleRelease` in `ClipCascade_Mobile/src/android`:
 
 ```properties
-# local.properties / CI secrets — do not commit
-CLIPCASCADE_STORE_FILE=...
-CLIPCASCADE_STORE_PASSWORD=...
-CLIPCASCADE_KEY_ALIAS=...
-CLIPCASCADE_KEY_PASSWORD=...
+MYAPP_UPLOAD_STORE_FILE=/absolute/path/to/upload.keystore
+MYAPP_UPLOAD_STORE_PASSWORD=...
+MYAPP_UPLOAD_KEY_ALIAS=...
+MYAPP_UPLOAD_KEY_PASSWORD=...
 ```
 
-- For Play Store, enroll in Play App Signing and upload an AAB.
-- For sideload APKs, publish the APK + SHA-256 checksum.
+Without these properties the release APK is not signed.
+
+For CI, add these secrets to the `release` environment (**Settings → Environments → release**;
+the first release run creates the environment if it does not exist yet):
+
+| Secret | Value |
+|--------|-------|
+| `ANDROID_KEYSTORE_BASE64` | The keystore, base64-encoded: `base64 < upload.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD` | Store password |
+| `ANDROID_KEY_ALIAS` | Key alias |
+| `ANDROID_KEY_PASSWORD` | Key password |
+
+The workflow writes the keystore to the runner's temporary directory, hands the passwords to
+Gradle as `ORG_GRADLE_PROJECT_MYAPP_UPLOAD_*` environment variables (never on a command line),
+and deletes the keystore when the job ends.
+
+Add protection rules to the environment, so that a workflow changed on some other branch cannot
+read the secrets:
+
+- **Required reviewers:** the Android job then waits for your approval on every release run.
+- **Deployment branches and tags:** allow only tags matching `v*`. A manual run is then accepted
+  only when started with **Use workflow from** set to the tag; also allow `main` if you rebuild
+  tags from `main`.
+
+For the Play Store, enroll in Play App Signing and upload an AAB.
+
+## Desktop
+
+The release workflow does not sign the Windows `.exe` or the macOS app with a developer
+certificate, so Windows SmartScreen and macOS Gatekeeper warn when you first open them. Check
+`SHA256SUMS` and the attestation instead (see above). Linux ships as source.
+
+To sign your own builds:
+
+- **Windows:** sign the PyInstaller `.exe` with `signtool` and an Authenticode certificate (EV
+  avoids most SmartScreen warnings), with a timestamp from a trusted TSA.
+- **macOS:** sign with a Developer ID Application certificate, notarize with the Apple notary
+  service, and staple the ticket to the `.app`.
 
 ## iOS
 
-- Sign with an Apple Distribution certificate and provisioning profile.
-- Archive via Xcode / `xcodebuild` and notarize if distributing outside the App Store.
-
-## Provenance
-
-CI can emit:
-
-- CycloneDX SBOM for the server JAR (`syft` / Maven CycloneDX plugin)
-- GitHub Actions provenance via `actions/attest-build-provenance` on release tags
-
-Operators should verify digests before deploying production self-host instances.
+This fork ships no iOS build. To distribute one, sign it with an Apple Distribution certificate
+and provisioning profile, and archive it with Xcode or `xcodebuild`.
