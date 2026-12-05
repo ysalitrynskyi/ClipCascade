@@ -98,6 +98,81 @@ def _frame(body):
     return types.SimpleNamespace(body=json.dumps(body))
 
 
+class StompLegacyOptInTests(unittest.TestCase):
+    def setUp(self):
+        self.key = os.urandom(32)
+
+    def _manager(self, **overrides):
+        return _stomp_manager(FakeConfig(self.key, "device-B", **overrides))
+
+    def test_v1_frame_is_refused_by_default_and_the_user_is_told_once(self):
+        manager = self._manager()
+        legacy = {"payload": seams._legacy_blob(self.key, "from an old device"), "type": "text"}
+        for _ in range(3):
+            manager._receive(_frame(legacy))
+        self.assertEqual(_delivered(manager), [])
+        notices = manager.notification_manager.settled()
+        self.assertEqual(len(notices), 1)
+        self.assertIn("Incoming Clipboard Rejected", notices[0][0])
+        self.assertIn("3.2.0", notices[0][1])
+
+    def test_plain_v1_frame_is_refused_by_default_and_the_user_is_told(self):
+        manager = self._manager(cipher_enabled=False)
+        manager._receive(_frame({"payload": "plain text from an old device", "type": "text"}))
+        self.assertEqual(_delivered(manager), [])
+        self.assertEqual(len(manager.notification_manager.settled()), 1)
+
+    def test_unbound_v2_ciphertext_refusal_also_tells_the_user(self):
+        manager = self._manager()
+        envelope = {
+            "v": 2, "type": "text", "senderDeviceId": "device-A", "counter": 1,
+            "ts": int(time.time() * 1000), "payload": seams._legacy_blob(self.key),
+        }
+        manager._receive(_frame(build_transport_frame(envelope, payload_type="text")))
+        self.assertEqual(_delivered(manager), [])
+        self.assertEqual(len(manager.notification_manager.settled()), 1)
+
+    def test_other_refusals_do_not_raise_the_old_device_notice(self):
+        manager = self._manager()
+        frame = seams._v2_frame(self.key)
+        manager._receive(_frame(frame))
+        manager._receive(_frame(frame))  # replay
+        wrong_key = seams._v2_frame(os.urandom(32), device_id="device-C")
+        manager._receive(_frame(wrong_key))
+        self.assertEqual(_delivered(manager), [("hello", "text")])
+        self.assertEqual(manager.notification_manager.settled(), [])
+
+    def test_opt_in_delivers_an_encrypted_v1_frame(self):
+        manager = self._manager(allow_legacy_v1=True)
+        legacy = {"payload": seams._legacy_blob(self.key, "from an old device"), "type": "text"}
+        manager._receive(_frame(legacy))
+        self.assertEqual(_delivered(manager), [("from an old device", "text")])
+        self.assertEqual(manager.notification_manager.settled(), [])
+
+    def test_opt_in_delivers_a_plain_v1_frame(self):
+        manager = self._manager(allow_legacy_v1=True, cipher_enabled=False)
+        for text in ("plain text from an old device", '{"payload": "copied JSON"}'):
+            manager._receive(_frame({"payload": text, "type": "text"}))
+        self.assertEqual(
+            _delivered(manager),
+            [("plain text from an old device", "text"), ('{"payload": "copied JSON"}', "text")],
+        )
+
+    def test_opt_in_still_requires_the_account_key(self):
+        manager = self._manager(allow_legacy_v1=True)
+        legacy = {"payload": seams._legacy_blob(os.urandom(32), "other account"), "type": "text"}
+        manager._receive(_frame(legacy))
+        manager._receive(_frame({"payload": "plaintext while the cipher is on", "type": "text"}))
+        self.assertEqual(_delivered(manager), [])
+
+    def test_opt_in_keeps_v2_replay_protection(self):
+        manager = self._manager(allow_legacy_v1=True)
+        frame = seams._v2_frame(self.key)
+        manager._receive(_frame(frame))
+        manager._receive(_frame(frame))
+        self.assertEqual(_delivered(manager), [("hello", "text")])
+
+
 class TrustStoreFileTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp()

@@ -9,6 +9,7 @@ from stomp_ws.client import Client
 from core.config import Config
 from utils.cipher_manager import CipherManager
 from utils.protocol_v2 import (
+    LegacyMessageRejected,
     ReplayCache,
     build_transport_frame,
     ensure_device_id,
@@ -218,14 +219,18 @@ class STOMPManager(ReconnectMixin, WSInterface):
                     # The size hint is unauthenticated and can only cause a drop.
                     logging.info("Incoming clipboard content exceeds the local size limit")
                     return
-                envelope = extract_transport_envelope(body)
+                # The opt-in is read once and applied at both steps: a frame
+                # from a pre-3.2.0 device has no envelope to extract, so the
+                # decision cannot be left to unwrap_inbound alone.
+                allow_legacy = bool(self.config.data.get("allow_legacy_v1"))
+                envelope = extract_transport_envelope(body, allow_legacy_v1=allow_legacy)
                 payload, payload_type = unwrap_inbound(
                     envelope,
                     cipher_manager=self.cipher_manager,
                     cipher_enabled=bool(self.config.data["cipher_enabled"]),
                     replay_cache=self.replay_cache,
                     local_device_id=self.config.data.get("device_id") or None,
-                    allow_legacy_v1=bool(self.config.data.get("allow_legacy_v1")),
+                    allow_legacy_v1=allow_legacy,
                 )
                 payload = self.clipboard_manager.decode_inbound_content(payload, payload_type)
                 if generation != self._transfer_generation:
@@ -257,10 +262,9 @@ class STOMPManager(ReconnectMixin, WSInterface):
         warning in a log file nobody reads is not enough for a failure that
         stops the product working.
         """
-        if self._rejection_notified:
-            return
-        reason = str(error)
-        if "legacy v1" not in reason and "un-bound" not in reason:
+        # Matched by type, not by wording: the notice once silently stopped
+        # firing because the refusal text it looked for had changed.
+        if self._rejection_notified or not isinstance(error, LegacyMessageRejected):
             return
         self._rejection_notified = True
         self.notification_manager.notify(

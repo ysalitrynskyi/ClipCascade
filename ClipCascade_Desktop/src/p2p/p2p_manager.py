@@ -27,6 +27,7 @@ from utils.protocol_v2 import (
     ReplayCache,
     decrypt_legacy_blob,
     ensure_device_id,
+    is_nested_envelope,
     wrap_outbound,
     unwrap_inbound,
 )
@@ -1494,7 +1495,7 @@ class P2PManager(ReconnectMixin, WSInterface):
                 envelope = json.loads(payload)
             except ValueError:
                 envelope = None
-        if isinstance(envelope, dict) and "payload" in envelope:
+        if is_nested_envelope(envelope):
             return unwrap_inbound(
                 envelope,
                 cipher_manager=self.cipher_manager,

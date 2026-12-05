@@ -38,6 +38,10 @@ GCM_NONCE_MAX_BYTES = 16
 _STRICT_BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 
 
+class LegacyMessageRejected(ValueError):
+    """A message without protocol v2 protections was refused (no opt-in)."""
+
+
 def _strict_base64(value, field: str) -> bytes:
     """
     Decode one unauthenticated base64 field, or raise ValueError.
@@ -301,13 +305,30 @@ def build_transport_frame(envelope: dict, *, payload_type: str) -> dict:
     }
 
 
-def extract_transport_envelope(body: dict) -> dict:
+def is_nested_envelope(value) -> bool:
+    """
+    True when a decoded payload is a versioned envelope rather than content.
+
+    A pre-3.2.0 payload is the clipboard text itself or a bare ciphertext
+    blob, and text may happen to be JSON. Only an object that carries both
+    "v" and "payload" is treated as an envelope; unwrap_inbound then decides
+    whether that version is acceptable.
+    """
+    return isinstance(value, dict) and "payload" in value and "v" in value
+
+
+def extract_transport_envelope(body: dict, *, allow_legacy_v1: bool = False) -> dict:
     """
     Recover the v2 envelope from a relayed frame.
 
     Accepts the frame produced by build_transport_frame, and also a flat
     envelope, so the client keeps working if a server ever starts carrying the
     envelope fields itself.
+
+    A frame from a pre-3.2.0 device has no envelope: its payload is the
+    clipboard content (or a bare ciphertext blob). It is refused with
+    LegacyMessageRejected unless allow_legacy_v1 is set, in which case it is
+    returned as a v1 message for unwrap_inbound, which applies the same opt-in.
 
     The outer frame's `type` and `metadata` are attacker- or relay-controlled
     and are deliberately NOT returned: only the envelope reaches unwrap_inbound,
@@ -333,14 +354,23 @@ def extract_transport_envelope(body: dict) -> dict:
 
     try:
         envelope = json.loads(payload)
-    except json.JSONDecodeError as e:
-        # A bare legacy ciphertext blob also lands here when it is not JSON.
-        raise ValueError(f"Clipboard frame payload is not a v2 envelope: {e}") from e
+    except (json.JSONDecodeError, RecursionError):
+        envelope = None
 
-    if not isinstance(envelope, dict) or "payload" not in envelope:
-        raise ValueError("Clipboard frame payload is not a v2 envelope")
+    if is_nested_envelope(envelope):
+        return envelope
 
-    return envelope
+    if not allow_legacy_v1:
+        raise LegacyMessageRejected(
+            "Rejected legacy v1 message: the clipboard frame carries no "
+            "protocol v2 envelope (no replay or metadata binding). "
+            "Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
+        )
+    # The outer type is all a v1 frame has; nothing authenticates it.
+    payload_type = body.get("type", "text")
+    if not isinstance(payload_type, str):
+        raise ValueError("Invalid clipboard frame type")
+    return {"v": 1, "payload": payload, "type": payload_type}
 
 
 def unwrap_inbound(
@@ -372,7 +402,7 @@ def unwrap_inbound(
     # Legacy v1: {"payload": ..., "type": ...}
     if version == 1 or version is None:
         if not allow_legacy_v1:
-            raise ValueError(
+            raise LegacyMessageRejected(
                 "Rejected legacy v1 message (no replay or metadata binding). "
                 "Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
             )
@@ -444,7 +474,7 @@ def unwrap_inbound(
             # Legacy un-bound ciphertext (pre-interop desktop builds).
             payload = plain
         else:
-            raise ValueError(
+            raise LegacyMessageRejected(
                 "Rejected un-bound v2 ciphertext (metadata is not authenticated). "
                 "Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
             )
@@ -473,7 +503,7 @@ def decrypt_legacy_blob(
     reachable transports must not grow their own private fallback.
     """
     if not allow_legacy_v1:
-        raise ValueError(
+        raise LegacyMessageRejected(
             "Rejected legacy un-versioned ciphertext (no replay or metadata "
             "binding). Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
         )

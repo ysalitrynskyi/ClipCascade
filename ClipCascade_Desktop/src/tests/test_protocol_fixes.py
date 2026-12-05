@@ -304,5 +304,93 @@ class CipherBlobFieldTests(unittest.TestCase):
             )
 
 
+class LegacyRelayFrameTests(unittest.TestCase):
+    """A frame from a pre-3.2.0 device on the relay: {"payload", "type"} only."""
+
+    def setUp(self):
+        self.cipher = _cipher()
+
+    def test_refused_by_default_with_a_recognisable_error(self):
+        frames = [
+            {"payload": json.dumps(_blob(self.cipher, "old")), "type": "text"},
+            {"payload": "plain old text", "type": "text"},
+            {"payload": '{"payload": "looks nested but has no version"}', "type": "text"},
+            {"payload": "[1, 2]", "type": "text"},
+        ]
+        for frame in frames:
+            with self.subTest(frame=frame):
+                with self.assertRaises(protocol_v2.LegacyMessageRejected) as raised:
+                    extract_transport_envelope(frame)
+                self.assertIn("legacy v1", str(raised.exception))
+
+    def test_opt_in_delivers_an_encrypted_v1_frame(self):
+        frame = {"payload": json.dumps(_blob(self.cipher, "old device")), "type": "text"}
+        envelope = extract_transport_envelope(frame, allow_legacy_v1=True)
+        self.assertEqual(
+            unwrap_inbound(
+                envelope, cipher_manager=self.cipher, cipher_enabled=True,
+                replay_cache=ReplayCache(), allow_legacy_v1=True,
+            ),
+            ("old device", "text"),
+        )
+
+    def test_opt_in_delivers_plain_v1_text_verbatim(self):
+        for text in ("plain old text", '{"payload": "copied JSON"}', "[1, 2]", "7"):
+            with self.subTest(text=text):
+                envelope = extract_transport_envelope(
+                    {"payload": text, "type": "text"}, allow_legacy_v1=True
+                )
+                self.assertEqual(
+                    unwrap_inbound(envelope, cipher_enabled=False, allow_legacy_v1=True),
+                    (text, "text"),
+                )
+
+    def test_opt_in_at_extraction_alone_is_not_enough(self):
+        envelope = extract_transport_envelope(
+            {"payload": "plain old text", "type": "text"}, allow_legacy_v1=True
+        )
+        with self.assertRaises(protocol_v2.LegacyMessageRejected):
+            unwrap_inbound(envelope, cipher_enabled=False)
+
+    def test_opt_in_does_not_change_v2_handling(self):
+        sender = {"device_id": "dev-a", "send_counter": 0}
+        frame = build_transport_frame(
+            wrap_outbound(
+                payload="new", payload_type="text", config_data=sender,
+                cipher_manager=self.cipher, cipher_enabled=True,
+            ),
+            payload_type="text",
+        )
+        cache = ReplayCache()
+        for _ in range(2):
+            envelope = extract_transport_envelope(frame, allow_legacy_v1=True)
+            self.assertEqual(envelope["v"], 2)
+        self.assertEqual(
+            unwrap_inbound(
+                envelope, cipher_manager=self.cipher, cipher_enabled=True,
+                replay_cache=cache, allow_legacy_v1=True,
+            ),
+            ("new", "text"),
+        )
+        with self.assertRaises(ValueError):
+            unwrap_inbound(
+                envelope, cipher_manager=self.cipher, cipher_enabled=True,
+                replay_cache=cache, allow_legacy_v1=True,
+            )
+
+    def test_unbound_and_v1_refusals_share_the_legacy_error_type(self):
+        now = int(time.time() * 1000)
+        unbound = {
+            "v": 2, "type": "text", "senderDeviceId": "dev", "counter": 1, "ts": now,
+            "payload": json.dumps(_blob(self.cipher, "x")),
+        }
+        with self.assertRaises(protocol_v2.LegacyMessageRejected):
+            unwrap_inbound(unbound, cipher_manager=self.cipher, cipher_enabled=True)
+        with self.assertRaises(protocol_v2.LegacyMessageRejected):
+            unwrap_inbound({"payload": "x", "type": "text"})
+        with self.assertRaises(protocol_v2.LegacyMessageRejected):
+            decrypt_legacy_blob("{}", cipher_manager=self.cipher)
+
+
 if __name__ == "__main__":
     unittest.main()
