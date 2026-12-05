@@ -506,17 +506,14 @@ class InboundContentTests(unittest.TestCase):
 
     def test_received_file_names_cannot_leave_the_folder(self):
         used = set()
-        for name in ("../../evil.txt", "/etc/passwd", "..\\..\\evil.txt", "a\x00b"):
-            try:
-                safe = clipboard_module.ClipboardManager.sanitize_received_filename(name, used)
-            except ValueError:
-                continue
+        for name in ("../../evil.txt", "/etc/passwd", "..\\..\\evil.txt", "a\x00b",
+                     "..", ".", "", "../"):
+            # Unsafe names are rewritten, not refused: see test_received_filenames.
+            safe = clipboard_module.ClipboardManager.sanitize_received_filename(name, used)
             self.assertEqual(os.path.basename(safe), safe)
             self.assertNotIn("\\", safe)
+            self.assertNotIn("/", safe)
             self.assertNotIn(safe, ("", ".", ".."))
-        for name in ("..", ".", "", "../"):
-            with self.assertRaises(ValueError):
-                clipboard_module.ClipboardManager.sanitize_received_filename(name, set())
 
 
 class SaveDownloadFileTests(unittest.TestCase):
@@ -990,8 +987,8 @@ class InboundFilesTests(unittest.TestCase):
 
         used, suffixes = CountingSet(), {}
         names = [
-            clipboard_module.ClipboardManager.sanitize_received_filename(f"d{i}/a.txt", used, suffixes)
-            for i in range(2000)
+            clipboard_module.ClipboardManager.sanitize_received_filename("a.txt", used, suffixes)
+            for _ in range(2000)
         ]
         self.assertEqual(names[:3], ["a.txt", "a_1.txt", "a_2.txt"])
         self.assertEqual(len(set(names)), 2000)
@@ -1000,9 +997,9 @@ class InboundFilesTests(unittest.TestCase):
         used, suffixes = set(), {}
         names = [
             clipboard_module.ClipboardManager.sanitize_received_filename(name, used, suffixes)
-            for name in ("a.txt", "a_1.txt", "x/a.txt", "y/a.txt")
+            for name in ("a.txt", "a_1.txt", "a.txt", "A.TXT")
         ]
-        self.assertEqual(names, ["a.txt", "a_1.txt", "a_2.txt", "a_3.txt"])
+        self.assertEqual(names, ["a.txt", "a_1.txt", "a_2.txt", "A_3.TXT"])
 
     UNSAFE_NAMES = (
         "CON", "con.txt", "Lpt1.tar.gz", "COM9", "aux .txt", "NUL", "com¹.log",
@@ -1010,10 +1007,11 @@ class InboundFilesTests(unittest.TestCase):
     )
     SAFE_NAMES = ("console.txt", "COM10.txt", "aux_file.txt", "nul-device.md", ".hidden", "a.b.c")
 
-    def test_names_unsafe_on_windows_are_refused_everywhere(self):
+    def test_names_unsafe_on_windows_are_rewritten_everywhere(self):
         for name in self.UNSAFE_NAMES:
-            with self.assertRaises(ValueError, msg=name):
-                clipboard_module.ClipboardManager.sanitize_received_filename(name, set())
+            safe = clipboard_module.ClipboardManager.sanitize_received_filename(name, set())
+            self.assertNotEqual(safe, name)
+            file_utils.check_portable_filename(safe)
         for name in self.SAFE_NAMES:
             self.assertEqual(
                 clipboard_module.ClipboardManager.sanitize_received_filename(name, set()), name
