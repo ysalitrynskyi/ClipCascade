@@ -17,8 +17,10 @@
 
 services:
   clipcascade:
-    # Build from this repo, or replace with your pushed image once CI/publish is ready.
-    image: ${CLIPCASCADE_IMAGE:-clipcascade:hardening}
+    # This fork's published image, pinned to a release. To run a local build
+    # instead, set CLIPCASCADE_IMAGE=clipcascade:hardening and run
+    # `docker compose -f docker-compose.migrate-from-latest.yml build` first.
+    image: ${CLIPCASCADE_IMAGE:-ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2}
     build:
       context: ../ClipCascade_Backend
       dockerfile: Dockerfile
@@ -52,7 +54,7 @@ services:
       - CC_FORWARDED_HEADER=${CC_FORWARDED_HEADER:-}
       - TZ=${TZ:-UTC}
       - JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS:--Xmx4g -Xms512m}
-    mem_limit: ${CC_MEM_LIMIT:-5g}
+    mem_limit: ${CC_MEM_LIMIT:-6g}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
       interval: 30s
