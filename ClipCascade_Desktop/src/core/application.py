@@ -9,7 +9,6 @@ from core.constants import *
 
 from core.config import Config
 from utils.request_manager import RequestManager
-from utils.link_policy import allowed_donate_url
 from utils.transport_manager import TransportManager
 from utils.cipher_manager import CipherManager
 from utils.notification_manager import NotificationManager
@@ -302,14 +301,11 @@ class Application:
         return None  # Unknown/offline: retain the last successful result.
 
     def get_donation_url(self) -> str:
-        try:
-            metadata = self.request_manager.get_metadata()
-            if metadata is not None:
-                # The link is opened as given; only https to a known host.
-                return allowed_donate_url(metadata.get("funding"))
-        except Exception as e:
-            logging.error(f"Error fetching metadata: {e}")
-        return None
+        """Fetch the donation link. Called by the tray when Donate is chosen, never at startup."""
+        metadata = self.request_manager.get_metadata()
+        if not isinstance(metadata, dict):
+            return None
+        return metadata.get("funding")
 
     def logoff_and_exit(self):
         try:
@@ -412,15 +408,13 @@ class Application:
                     + storage_help,
                     msg_type="warning",
                 ).mainloop()
-            donation_url = self.get_donation_url()
-
             sys_tray = TaskbarPanel(
                 on_connect_callback=self._get_ws_manager().manual_reconnect,
                 on_disconnect_callback=self._get_ws_manager().disconnect,
                 on_logoff_callback=self.logoff_and_exit,
                 new_version_available=self.update_checker.status,
                 github_url=GITHUB_URL,
-                donation_url=donation_url,
+                donation_url=self.get_donation_url,
                 ws_interface=self._get_ws_manager(),
                 config=self.config,
                 **({"on_shutdown_callback": self._shutdown_macos} if PLATFORM == MACOS else {}),
