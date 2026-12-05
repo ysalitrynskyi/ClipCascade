@@ -72,6 +72,24 @@ class Config:
         # mean "unknown", not "logged out", so keyring entries are kept.
         self._credentials_unavailable = False
         self.credential_load_error = None
+        # The platform credential store, once it has been opened.
+        self._store = None
+        # What each keyring entry is known to hold: the serialized value, or
+        # None for "no entry". A key that is missing here has not been read or
+        # written yet. save() runs on every clipboard send (it persists the
+        # send counter), and without this record each send rewrote all four
+        # entries, which on a locked keychain means an OS prompt per copy.
+        self._keyring_state = {}
+        # Entries that a logout could not remove from the credential store.
+        self._unremoved_secrets = set()
+        self._removal_just_failed = set()
+        # Account of the single keyring entry written by builds that had an
+        # optional "use keyring" mode, until its content has been moved to
+        # the per-secret accounts and the entry deleted.
+        self._legacy_secret_ref = None
+        self._legacy_entry_read = False
+        # Values that apply to this run only: key -> (saved value, value in use).
+        self._runtime_overrides = {}
 
     @property
     def credentials_use_keyring(self):
@@ -88,36 +106,49 @@ class Config:
         the secrets went nowhere and were deleted from disk in the same pass,
         silently ending a working login with nothing but a warning in a log.
 
-        Returns False when the settings could not be written, or when a secret
+        Returns False when the settings could not be written, when a secret
         held in memory could not be stored in the keyring (the login will then
-        not survive a restart). commit_storage is accepted for callers written
-        against the optional-storage API and has no effect: there is no
-        plaintext storage mode to commit to.
+        not survive a restart), or when a secret that was cleared could not be
+        removed from the keyring. commit_storage is accepted for callers
+        written against the optional-storage API and has no effect: there is
+        no plaintext storage mode to commit to.
         """
         try:
             persisted = self._save_secrets()
+            unsaved = [
+                key
+                for key in self.SECRET_FIELDS
+                if key not in persisted and not self._is_empty_secret(key, self.data.get(key))
+            ]
+            if not unsaved:
+                self._retire_legacy_entry()
             temp = {
-                key: value
-                for key, value in self.data.items()
+                key: self.saved_value(key)
+                for key in self.data
                 if key not in self.SECRET_FIELDS
             }
             for key in self.SECRET_FIELDS:
                 if key not in persisted and key in self._disk_secrets:
                     temp[key] = self._disk_secrets[key]
+            if self._legacy_secret_ref is not None:
+                # Still names an entry that has not been moved; keep the
+                # pointer so the next start can try again.
+                temp["secret_ref"] = self._legacy_secret_ref
             self._write_data_file(temp)
             for key in persisted:
                 self._disk_secrets.pop(key, None)
         except Exception as e:
             logging.error(f"Failed to save data: {e}")
             return False
-        unsaved = [
-            key
-            for key in self.SECRET_FIELDS
-            if key not in persisted and not self._is_empty_secret(key, self.data.get(key))
-        ]
         if unsaved:
             logging.warning(
                 "Login secrets were not stored in the OS keyring: %s", ", ".join(sorted(unsaved))
+            )
+            return False
+        if self._unremoved_secrets:
+            logging.warning(
+                "Cleared login secrets could not be removed from the OS keyring: %s",
+                ", ".join(sorted(self._unremoved_secrets)),
             )
             return False
         return True
@@ -140,8 +171,8 @@ class Config:
                     raise ValueError("DATA file does not contain a settings object")
             else:
                 saved = {
-                    key: value
-                    for key, value in self.data.items()
+                    key: self.saved_value(key)
+                    for key in self.data
                     if key not in self.SECRET_FIELDS
                 }
             saved.update(updates)
@@ -149,15 +180,45 @@ class Config:
         except Exception as error:
             logging.error("Could not save device preferences (%s)", type(error).__name__)
             return False
-        self.data.update(updates)
+        self.set_user_values(updates)
         if updates.get("save_password") is False and not self._credentials_unavailable:
             # Turning the option off removes the stored password now, not at
             # the next login. The in-memory value may still be needed for a
             # login that is being typed.
-            keyring = self._keyring()
-            if keyring is not None:
-                self._delete_secret(keyring, self._secret_account("password"))
+            if self._keyring_state.get("password", "") is not None:
+                keyring = self._keyring()
+                if keyring is not None:
+                    self._remove_secret(keyring, "password")
         return True
+
+    def apply_runtime_override(self, key, value):
+        """
+        Use value for key during this run without changing the saved setting.
+
+        Readers of self.data see the value in use; save() keeps writing what
+        the user chose.
+        """
+        self._runtime_overrides[key] = (self.saved_value(key), value)
+        self.data[key] = value
+
+    def clear_runtime_override(self, key):
+        """Go back to the saved setting for key."""
+        saved = self.saved_value(key)
+        if self._runtime_overrides.pop(key, None) is not None:
+            self.data[key] = saved
+
+    def saved_value(self, key):
+        """The user's own setting for key, ignoring a value that applies to this run only."""
+        override = self._runtime_overrides.get(key)
+        if override is not None and self.data.get(key) == override[1]:
+            return override[0]
+        return self.data.get(key)
+
+    def set_user_values(self, updates):
+        """Record settings the user chose; they replace any run-only value."""
+        for key in updates:
+            self._runtime_overrides.pop(key, None)
+        self.data.update(updates)
 
     def _write_data_file(self, data):
         """Replace DATA atomically; the file is created owner-only (0600)."""
@@ -197,8 +258,14 @@ class Config:
                 if not isinstance(file_data, dict):
                     raise ValueError("DATA file does not contain a settings object")
                 # Left by the optional credential-storage mode of other builds.
-                file_data.pop("secret_ref", None)
+                # secret_ref names the one keyring entry such a build kept the
+                # whole login in; it is moved to this build's entries below.
+                secret_ref = file_data.pop("secret_ref", None)
                 file_data.pop("use_keyring", None)
+                self._legacy_secret_ref = (
+                    secret_ref if isinstance(secret_ref, str) and secret_ref else None
+                )
+                self._legacy_entry_read = False
 
                 legacy_secrets = {
                     key: file_data[key] for key in self.SECRET_FIELDS if key in file_data
@@ -229,6 +296,7 @@ class Config:
             # Keyring values take precedence over legacy file secrets.
             try:
                 self._load_secrets()
+                self._load_legacy_entry()
             except Exception as e:
                 self._credentials_unavailable = True
                 self.credential_load_error = (
@@ -243,7 +311,7 @@ class Config:
                 return False
             self._credentials_unavailable = False
 
-            if legacy_secrets:
+            if legacy_secrets or self._legacy_secret_ref is not None:
                 # Migrate: write secrets to keyring and rewrite DATA without them.
                 if self.save():
                     logging.info(
@@ -254,25 +322,62 @@ class Config:
         return False
 
     def clear_secrets(self):
-        """Clear in-memory secrets and remove them from the OS keyring."""
+        """
+        Log out: clear secrets in memory, in the OS keyring and (at the next
+        save) in the DATA file.
+
+        This also applies when the keyring could not be read at startup. The
+        user asked for the login to be removed, so plaintext secrets an older
+        install left in the DATA file are dropped rather than written back,
+        and the keyring entries are deleted without having been read.
+
+        Returns False when an entry could not be removed from the keyring, or
+        its removal could not be confirmed.
+        """
         self.data["hashed_password"] = None
         self.data["cookie"] = None
         self.data["csrf_token"] = ""
         self.data["password"] = ""
-        self._delete_all_secrets()
+        self._disk_secrets = {}
+        self._credentials_unavailable = False
+        return self._delete_all_secrets()
+
+    @property
+    def unremoved_secrets(self):
+        """Names of cleared secrets that are still, or may still be, in the OS keyring."""
+        return frozenset(self._unremoved_secrets)
 
     def _secret_account(self, key: str) -> str:
         return f"{os.path.abspath(self.file_name)}:{key}"
 
     def _keyring(self):
+        """
+        The credential store for this app, or None when there is none.
+
+        Always the platform store pinned by utils.secret_storage, never the
+        backend python-keyring would select by itself.
+        """
         if self._keyring_backend is not None:
             return self._keyring_backend
-        try:
-            import keyring
+        if self._store is None:
+            try:
+                self._store = secret_storage.backend()
+            except Exception as error:
+                logging.debug("OS credential store unavailable (%s)", type(error).__name__)
+                return None
+        return self._store
 
-            return keyring
-        except Exception:
-            return None
+    def _open_keyring(self):
+        """
+        Like _keyring(), but waits briefly for a credential service that is
+        still starting (autostart can run before it), and raises when there is
+        no store to read.
+        """
+        if self._keyring_backend is not None:
+            return self._keyring_backend
+        if self._store is None:
+            self._store = secret_storage.available_backend()
+        return self._store
 
     def _is_empty_secret(self, key: str, value) -> bool:
         if value is None:
@@ -304,57 +409,70 @@ class Config:
 
     def _save_secrets(self) -> set:
         """
-        Write secrets to the OS keyring.
+        Bring the OS keyring in line with the secrets held in memory.
 
-        Returns the keys that are safe to remove from the DATA file: those
-        genuinely stored in the keyring, plus those that are empty and so have
-        nothing to lose. A key missing from this set means the secret is NOT in
-        the keyring, and the caller must leave whatever is on disk alone rather
-        than deleting the only copy.
+        Only entries whose value changed since they were last read or written
+        are touched. Returns the keys that are safe to remove from the DATA
+        file: those the keyring holds, plus those that are empty and so have
+        nothing to lose. A key missing from this set means the secret is NOT
+        in the keyring, and the caller must leave whatever is on disk alone
+        rather than deleting the only copy.
         """
-        keyring = self._keyring()
-        if keyring is None:
-            has_secrets = any(
-                not self._is_empty_secret(key, self.data.get(key))
-                for key in self.SECRET_FIELDS
-            )
-            if has_secrets:
-                logging.error(
-                    "OS keyring unavailable: secrets cannot be stored securely. "
-                    "Install a keyring backend (for example gnome-keyring or "
-                    "kwallet); until then existing secrets are left as they are "
-                    "on disk rather than being discarded."
-                )
-                # Nothing was persisted, so nothing may be stripped.
-                return set()
-            return set(self.SECRET_FIELDS)
-
         persisted = set()
-        for key in self.SECRET_FIELDS:
+        keyring = None
+        looked_up = False
+        skip_removal, self._removal_just_failed = self._removal_just_failed, set()
+        for key in sorted(self.SECRET_FIELDS):
             value = self.data.get(key)
-            account = self._secret_account(key)
-            if self._is_empty_secret(key, value):
-                if self._credentials_unavailable:
-                    # The keyring could not be read, so an empty value here is
-                    # not a logout. Deleting would destroy a login we never saw.
-                    continue
-                self._delete_secret(keyring, account)
+            empty = self._is_empty_secret(key, value)
+            if empty and self._credentials_unavailable:
+                # The keyring could not be read, so an empty value here is
+                # not a logout. Deleting would destroy a login we never saw.
+                continue
+            wanted = None if empty else self._serialize_secret(key, value)
+            if key in self._keyring_state and self._keyring_state[key] == wanted:
+                persisted.add(key)
+                continue
+            if empty and key in skip_removal:
+                # clear_secrets() just failed to remove this entry. Asking
+                # again at once would only repeat the OS prompt.
+                persisted.add(key)
+                continue
+            if not looked_up:
+                keyring = self._keyring()
+                looked_up = True
+            if keyring is None:
+                if empty:
+                    # Cleared on purpose; an old copy on disk must not come back.
+                    persisted.add(key)
+                continue
+            if empty:
+                self._remove_secret(keyring, key)
                 persisted.add(key)
                 continue
             try:
-                keyring.set_password(
-                    self.KEYRING_SERVICE, account, self._serialize_secret(key, value)
-                )
-                persisted.add(key)
+                keyring.set_password(self.KEYRING_SERVICE, self._secret_account(key), wanted)
             except Exception as e:
+                self._keyring_state.pop(key, None)
                 logging.error(
-                    f"Could not save {key} to the OS keyring: {e}. Leaving the "
-                    f"existing on-disk value in place rather than losing it."
+                    f"Could not save {key} to the OS keyring ({type(e).__name__}). Leaving "
+                    f"the existing on-disk value in place rather than losing it."
                 )
+                continue
+            self._keyring_state[key] = wanted
+            self._unremoved_secrets.discard(key)
+            persisted.add(key)
         held = {
             key for key in self.SECRET_FIELDS
             if not self._is_empty_secret(key, self.data.get(key))
         }
+        if held and not held <= persisted and looked_up and keyring is None:
+            logging.error(
+                "OS keyring unavailable: secrets cannot be stored securely. "
+                "Install a keyring backend (for example gnome-keyring or "
+                "kwallet); until then existing secrets are left as they are "
+                "on disk rather than being discarded."
+            )
         if held and held <= persisted:
             # A fresh login reached the keyring, so it is readable again.
             self._credentials_unavailable = False
@@ -368,33 +486,118 @@ class Config:
         "no saved login" and the next save would delete entries that were only
         unreadable for the moment (a locked keychain, a denied prompt).
         """
-        keyring = self._keyring()
-        if keyring is None:
-            return
-
-        for key in self.SECRET_FIELDS:
+        keyring = self._open_keyring()
+        for key in sorted(self.SECRET_FIELDS):
             account = self._secret_account(key)
-            value = keyring.get_password(self.KEYRING_SERVICE, account)
+            value = secret_storage.get_password(account, store=keyring)
+            self._keyring_state[key] = value
             if value is None:
                 continue
             try:
                 self.data[key] = self._deserialize_secret(key, value)
             except Exception as e:
-                logging.warning(f"Could not decode {key} from OS keyring: {e}")
+                logging.warning(f"Could not decode {key} from OS keyring ({type(e).__name__})")
 
-    def _delete_secret(self, keyring, account: str):
+    def _load_legacy_entry(self):
+        """
+        Take over the login saved by a build with the optional keyring mode.
+
+        Such a build kept one keyring entry, named by "secret_ref" in the DATA
+        file, holding a JSON object with the server URL, the user name and all
+        four secrets. Its content is used only when this build has no entries
+        of its own and the entry belongs to the configured login. The entry is
+        deleted by _retire_legacy_entry() once the secrets are stored under
+        this build's accounts. Values are never logged.
+        """
+        if self._legacy_secret_ref is None:
+            return
+        value = secret_storage.get_password(self._legacy_secret_ref, store=self._open_keyring())
+        self._legacy_entry_read = True
+        if value is None:
+            self._legacy_secret_ref = None  # Nothing left to move.
+            return
+        if any(self._keyring_state.get(key) is not None for key in self.SECRET_FIELDS):
+            return  # A newer login exists; the old entry is only removed.
+        try:
+            entry = json.loads(value)
+            if (
+                entry["server_url"] != self.data["server_url"]
+                or entry["username"] != self.data["username"]
+            ):
+                return  # Saved for a different login.
+            secrets = entry["secrets"]
+            imported = {}
+            hashed = secrets.get("hashed_password")
+            if isinstance(hashed, str) and hashed:
+                imported["hashed_password"] = base64.b64decode(hashed, validate=True)
+            if isinstance(secrets.get("cookie"), dict) and secrets["cookie"]:
+                imported["cookie"] = secrets["cookie"]
+            for key in ("password", "csrf_token"):
+                if isinstance(secrets.get(key), str) and secrets[key]:
+                    imported[key] = secrets[key]
+        except Exception as e:
+            logging.warning(
+                "The login saved by an earlier version could not be read (%s)", type(e).__name__
+            )
+            return
+        self.data.update(imported)
+        logging.info("Found a login saved by an earlier version in the OS keyring")
+
+    def _retire_legacy_entry(self):
+        """Delete the old single entry once nothing depends on it any more."""
+        if self._legacy_secret_ref is None or not self._legacy_entry_read:
+            # Never read (the keyring was unavailable): it may hold the only
+            # copy of the login, so it stays until a later start has seen it.
+            return
+        keyring = self._keyring()
+        if keyring is not None and self._remove_entry(keyring, self._legacy_secret_ref):
+            self._legacy_secret_ref = None
+
+    def _remove_entry(self, keyring, account: str) -> bool:
+        """Delete one keyring entry; True when it is gone or was never there."""
         try:
             keyring.delete_password(self.KEYRING_SERVICE, account)
+            return True
         except Exception:
-            # Entry may not exist; ignore.
-            pass
+            # Backends raise the same error for "no such entry" and for a
+            # refused deletion, so look whether the entry is still there.
+            try:
+                return keyring.get_password(self.KEYRING_SERVICE, account) is None
+            except Exception as error:
+                logging.warning(
+                    "Could not confirm removal of a credential-store entry (%s)",
+                    type(error).__name__,
+                )
+                return False
 
-    def _delete_all_secrets(self):
+    def _remove_secret(self, keyring, key: str) -> bool:
+        if self._remove_entry(keyring, self._secret_account(key)):
+            self._keyring_state[key] = None
+            self._unremoved_secrets.discard(key)
+            return True
+        self._keyring_state.pop(key, None)
+        self._unremoved_secrets.add(key)
+        return False
+
+    def _delete_all_secrets(self) -> bool:
+        pending = [key for key in sorted(self.SECRET_FIELDS) if self._keyring_state.get(key, "") is not None]
+        if not pending and self._legacy_secret_ref is None:
+            return True
         keyring = self._keyring()
         if keyring is None:
-            return
-        for key in self.SECRET_FIELDS:
-            self._delete_secret(keyring, self._secret_account(key))
+            # No store to ask. Entries may exist in one that is not running.
+            self._unremoved_secrets.update(pending)
+            self._removal_just_failed = set(pending)
+            return False
+        for key in pending:
+            if not self._remove_secret(keyring, key):
+                self._removal_just_failed.add(key)
+        if self._legacy_secret_ref is not None:
+            if self._remove_entry(keyring, self._legacy_secret_ref):
+                self._legacy_secret_ref = None
+            else:
+                self._unremoved_secrets.add("login saved by an earlier version")
+        return not self._unremoved_secrets
 
     @staticmethod
     def _is_private_or_mesh_host(host: str) -> bool:

@@ -12,6 +12,7 @@ from utils.request_manager import RequestManager
 from utils.link_policy import allowed_donate_url
 from utils.transport_manager import TransportManager
 from utils.cipher_manager import CipherManager
+from utils.notification_manager import NotificationManager
 from utils.update_checker import UpdateChecker, parse_version
 from stomp_ws.stomp_manager import STOMPManager
 from p2p.p2p_manager import P2PManager
@@ -315,10 +316,25 @@ class Application:
             self._get_ws_manager().disconnect()
             self.request_manager.logout()
             self.config.data["maxsize"] = None
-            self.config.clear_secrets()
-            self.config.save()
+            removed = self.config.clear_secrets()
+            saved = self.config.save()
         except Exception as e:
             raise Exception(f"Error during logging off: {e}")
+        if not (removed and saved):
+            # A logout that leaves the session cookie or the encryption key
+            # behind must not look like a clean one.
+            if self.config.unremoved_secrets:
+                detail = (
+                    "its entries could not be removed from the OS credential store. "
+                    "Unlock the credential store and remove the entries of the "
+                    f"'{Config.KEYRING_SERVICE}' service by hand."
+                )
+            else:
+                detail = (
+                    "the settings file could not be rewritten. "
+                    f"Delete it by hand: {self.data_file_path}"
+                )
+            raise Exception("Saved login data may remain on this computer: " + detail)
 
     def banner(self):
         if PLATFORM.startswith(LINUX) and LINUX_USE_CLI_UI:
@@ -332,7 +348,14 @@ class Application:
         """Run on a worker while AppKit continues servicing native UI callbacks."""
         try:
             if logoff:
-                self.logoff_and_exit()
+                try:
+                    self.logoff_and_exit()
+                except Exception as error:
+                    # The macOS tray only logs a failed cleanup.
+                    NotificationManager(self.config).notify(
+                        f"{APP_NAME}: Error", str(error), preference=None,
+                    )
+                    raise
             else:
                 self._get_ws_manager().disconnect()
         finally:
