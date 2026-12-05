@@ -5,6 +5,14 @@ Local server/proxy connection checks have passed; public certificate issuance,
 an actual NPM installation, and real-device clipboard transfer still need
 deployment-specific validation.
 
+> **Upgrading a setup made with an earlier copy of these files?** The database
+> moved from `./cc_users` to the Docker volume `clipcascade_database`. Move it
+> first, as described in
+> [Upgrading from an earlier copy of these files](#upgrading-from-an-earlier-copy-of-these-files).
+> Started without it, the server creates a new, empty database: every login
+> fails and the accounts look lost, although the old data is still in
+> `./cc_users`.
+
 Choose **one** proxy below. Each bundled setup runs ClipCascade plus that proxy,
 keeps the database in the Docker volume `clipcascade_database`, and exposes only
 the proxy to the internet.
@@ -58,8 +66,10 @@ credentials. These files create a new installation in the `clipcascade_database`
 volume unless you bring your existing database into it. Do not run two servers
 against the same H2 files. Stop the old server before moving it.
 
-**Upgrading from an earlier copy of these files**, which kept the database in a
-`./cc_users` directory next to `compose.yml`: the server now runs as uid 10001
+### Upgrading from an earlier copy of these files
+
+Earlier copies kept the database in a `./cc_users` directory next to
+`compose.yml`. The server now runs as uid 10001
 and the database lives in a named volume. Stop the stack, then either copy the
 directory into the volume (the same Compose project name, by default this
 directory's name, makes it the volume the stack uses):
