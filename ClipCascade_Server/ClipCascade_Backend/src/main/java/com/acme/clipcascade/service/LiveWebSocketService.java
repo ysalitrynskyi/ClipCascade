@@ -3,16 +3,17 @@ package com.acme.clipcascade.service;
 import static org.springframework.web.socket.server.support.HttpSessionHandshakeInterceptor.HTTP_SESSION_ID_ATTR_NAME;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.security.core.session.SessionInformation;
-import org.springframework.security.core.session.SessionRegistry;
-import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.web.authentication.session.SessionFixationProtectionEvent;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketHandler;
@@ -20,20 +21,22 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 import org.springframework.web.socket.server.support.HttpSessionHandshakeInterceptor;
 
-/** Tracks local transports so revoking a login also disconnects its live sockets. */
+/**
+ * Tracks local transports, so that a login which ends, by logout, revocation
+ * or expiry, also loses its live sockets.
+ */
 @Service
 public class LiveWebSocketService {
     private static final Logger logger = LoggerFactory.getLogger(LiveWebSocketService.class);
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
-    private final JdbcIndexedSessionRepository persistentSessions;
-    // Looked up lazily: the registry is built by the security configuration,
-    // which itself depends on this service.
-    private final ObjectProvider<SessionRegistry> sessionRegistry;
+    private final LoginSessions loginSessions;
 
-    public LiveWebSocketService(ObjectProvider<JdbcIndexedSessionRepository> repositories,
-            ObjectProvider<SessionRegistry> sessionRegistry) {
-        this.persistentSessions = repositories.getIfAvailable();
-        this.sessionRegistry = sessionRegistry;
+    public LiveWebSocketService(LoginSessions loginSessions) {
+        this.loginSessions = loginSessions;
+    }
+
+    private static String loginId(WebSocketSession session) {
+        return (String) session.getAttributes().get(HTTP_SESSION_ID_ATTR_NAME);
     }
 
     /**
@@ -41,20 +44,74 @@ public class LiveWebSocketService {
      * can pass HTTP authentication just before a logout, password change or admin
      * revoke runs, and would otherwise keep a live socket afterwards.
      */
-    private boolean loginStillValid(WebSocketSession session) {
-        String loginId = (String) session.getAttributes().get(HTTP_SESSION_ID_ATTR_NAME);
-        if (loginId == null) {
-            return false;
+    private boolean loginStillValid(WebSocketSession session) throws IOException {
+        String loginId = loginId(session);
+        return loginId != null && loginSessions.isActive(loginId);
+    }
+
+    /**
+     * Ties every open socket to the HTTP login it was opened with.
+     *
+     * The login used to be checked only while a socket connected, so a socket
+     * outlived its session for as long as it stayed open. Each round closes
+     * the sockets whose login has ended for any reason, and restarts the idle
+     * timeout of the logins that still have a socket: a connected client makes
+     * no HTTP requests, and must not be logged out for being idle while it is
+     * connected. Once its last socket closes, the timeout runs as usual.
+     */
+    @Scheduled(fixedDelayString = "${app.websocket.session-check-interval-ms:20000}",
+            initialDelayString = "${app.websocket.session-check-interval-ms:20000}")
+    public void checkLoginSessions() {
+        Map<String, List<WebSocketSession>> socketsByLogin = new HashMap<>();
+        for (WebSocketSession session : sessions.values()) {
+            String loginId = loginId(session);
+            if (loginId != null && session.isOpen()) {
+                socketsByLogin.computeIfAbsent(loginId, key -> new ArrayList<>()).add(session);
+            }
         }
-        if (persistentSessions != null) {
-            return persistentSessions.findById(loginId) != null;
+
+        List<WebSocketSession> ended = new ArrayList<>();
+        int failures = 0;
+        Exception firstFailure = null;
+        for (Map.Entry<String, List<WebSocketSession>> login : socketsByLogin.entrySet()) {
+            try {
+                if (!loginSessions.keepAlive(login.getKey())) {
+                    ended.addAll(login.getValue());
+                }
+            } catch (IOException | RuntimeException ex) {
+                // A failed lookup says nothing about the login. Leave its
+                // sockets open and ask again on the next round.
+                failures++;
+                if (firstFailure == null) {
+                    firstFailure = ex;
+                }
+            }
         }
-        SessionRegistry registry = sessionRegistry.getIfAvailable();
-        if (registry == null) {
-            return true;
+        if (firstFailure != null) {
+            logger.warn("Could not check {} of {} login sessions behind open WebSockets;"
+                    + " their sockets stay open and are checked again shortly",
+                    failures, socketsByLogin.size(), firstFailure);
         }
-        SessionInformation info = registry.getSessionInformation(loginId);
-        return info != null && !info.isExpired();
+        ended.forEach(this::disconnect);
+    }
+
+    /**
+     * Follows a login whose session id changes. Logging in again on a session
+     * that is already logged in gives it a new id; the sockets opened under
+     * the old id belong to the same login and must not be mistaken for
+     * sockets of an ended one. A socket of a different account is left on the
+     * old id and closes with it: that login was replaced.
+     */
+    @EventListener
+    public void onLoginIdChanged(SessionFixationProtectionEvent event) {
+        String account = event.getAuthentication().getName();
+        for (WebSocketSession session : sessions.values()) {
+            if (event.getOldSessionId().equals(loginId(session))
+                    && session.getPrincipal() != null
+                    && account.equals(session.getPrincipal().getName())) {
+                session.getAttributes().put(HTTP_SESSION_ID_ATTR_NAME, event.getNewSessionId());
+            }
+        }
     }
 
     public HttpSessionHandshakeInterceptor sessionHandshakeInterceptor() {
@@ -98,7 +155,7 @@ public class LiveWebSocketService {
 
     public void disconnectLogin(String loginId) {
         sessions.values().stream()
-                .filter(session -> loginId.equals(session.getAttributes().get(HTTP_SESSION_ID_ATTR_NAME)))
+                .filter(session -> loginId.equals(loginId(session)))
                 .forEach(this::disconnect);
     }
 
@@ -110,7 +167,7 @@ public class LiveWebSocketService {
         try {
             session.close(new CloseStatus(1008, "Session revoked"));
         } catch (IOException ex) {
-            logger.warn("Could not close a revoked WebSocket connection", ex);
+            logger.warn("Could not close a WebSocket connection whose login ended", ex);
         }
     }
 }
