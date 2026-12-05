@@ -664,9 +664,11 @@ class P2PSignalingTests(unittest.TestCase):
 
     @staticmethod
     def _announce(identity):
+        peer_id = str(uuid.uuid4())
         return p2p_module.sign_signaling(identity, {
             "type": "DEVICE_ANNOUNCE",
-            "peerId": str(uuid.uuid4()),
+            "fromPeerId": peer_id,
+            "peerId": peer_id,
             "publicKey": identity.public_pem,
         })
 

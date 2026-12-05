@@ -346,8 +346,351 @@ class _Signaling:
         pass
 
 
+class _FakeLoop:
+    def __init__(self):
+        self.timers = []
+
+    def call_later(self, delay, callback, *args):
+        handle = MagicMock()
+        handle.delay = delay
+        handle.fire = lambda: callback(*args)
+        self.timers.append(handle)
+        return handle
+
+
+def _signaling_peer(directory, name, peer_id=None):
+    """A P2PManager with an identity, a trust store and a captured socket."""
+    manager = seams._bare_p2p(FakeConfig(os.urandom(32), f"device-{name}"))
+    manager._identity = p2p_module.load_or_create_identity(None, "service", name)
+    manager.permanent_failure = None
+    manager._identity_failure_reported = False
+    manager.is_login_phase = False
+    manager._trust_store = p2p_module.PeerTrustStore(os.path.join(directory, f"{name}.json"))
+    manager._pending_public_keys = OrderedDict()
+    manager._peer_id_to_device = OrderedDict()
+    manager._pending_peer_list = None
+    manager._announced_peers = set()
+    manager._last_announce_at = None
+    manager._announce_timer = None
+    manager._p2p_shutting_down = False
+    manager.peers = set()
+    manager.my_peer_id = peer_id
+    manager.ws_client = _Signaling()
+    manager.is_connected = True
+    manager.loop = _FakeLoop()
+    manager._handle_peer_list = AsyncMock()
+    manager._handle_offer = AsyncMock()
+    manager._handle_answer = AsyncMock()
+    manager._handle_ice_candidate = AsyncMock()
+    manager._cleanup_peer_connections = AsyncMock()
+    return manager
+
+
+def _relay_like_the_server(raw, sender_peer_id):
+    """
+    What P2PWebSocketHandler does to a signaling message before relaying it:
+    parse, stamp the sender's server-assigned peer id, serialise again.
+    Key order is not preserved on purpose.
+    """
+    message = json.loads(raw)
+    kind = message.get("type")
+    if kind in ("DEVICE_ANNOUNCE", "PAIR_REQUEST", "PAIR_ACCEPT", "PAIR_REJECT"):
+        message["fromPeerId"] = sender_peer_id
+        message["peerId"] = sender_peer_id
+    elif kind in ("OFFER", "ANSWER", "ICE_CANDIDATE"):
+        message["fromPeerId"] = sender_peer_id
+        message["toPeerId"] = message.get("toPeerId")
+    else:
+        raise AssertionError(f"the server does not relay {kind}")
+    return json.dumps(dict(reversed(list(message.items()))))
+
+
 def _deliver(manager, raw):
     asyncio.run(manager._on_ws_message_async(raw))
+
+
+class P2PSignedSignalingRelayTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+        self.id_a, self.id_b = sorted(str(uuid.uuid4()) for _ in range(2))
+        self.a = _signaling_peer(self.directory, "a", self.id_a)
+        self.b = _signaling_peer(self.directory, "b", self.id_b)
+
+    def _announce(self, manager):
+        manager.ws_client.sent.clear()
+        manager._announce_device()
+        self.assertEqual(len(manager.ws_client.sent), 1)
+        return manager.ws_client.sent[0]
+
+    def test_announce_verifies_after_the_server_relays_it(self):
+        raw = self._announce(self.a)
+        sent = json.loads(raw)
+        self.assertEqual(sent["fromPeerId"], self.id_a)
+        self.assertEqual(sent["peerId"], self.id_a)
+        _deliver(self.b, _relay_like_the_server(raw, self.id_a))
+        device = self.a._identity.device_id
+        self.assertTrue(self.b._trust_store.is_trusted(device))
+        self.assertEqual(self.b._peer_id_to_device[self.id_a], device)
+
+    def test_announce_relayed_under_another_peer_id_is_rejected(self):
+        raw = self._announce(self.a)
+        with self.assertLogs(level=logging.WARNING):
+            _deliver(self.b, _relay_like_the_server(raw, str(uuid.uuid4())))
+        self.assertEqual(self.b._trust_store.list_peers(), {})
+        self.assertEqual(len(self.b._pending_public_keys), 0)
+
+    def test_announce_claiming_another_peer_id_is_overwritten_and_rejected(self):
+        victim = str(uuid.uuid4())
+        self.a.my_peer_id = victim  # signs as if it were another session
+        raw = self._announce(self.a)
+        with self.assertLogs(level=logging.WARNING):
+            _deliver(self.b, _relay_like_the_server(raw, self.id_a))
+        self.assertEqual(self.b._trust_store.list_peers(), {})
+
+    def test_announce_with_mismatched_ids_is_rejected_even_when_signed(self):
+        identity = self.a._identity
+        forged = p2p_module.sign_signaling(identity, {
+            "type": "DEVICE_ANNOUNCE", "fromPeerId": self.id_a,
+            "peerId": str(uuid.uuid4()), "publicKey": identity.public_pem,
+        })
+        self.assertFalse(self.b._is_signed_peer_allowed(forged))
+        missing = p2p_module.sign_signaling(identity, {
+            "type": "DEVICE_ANNOUNCE", "peerId": self.id_a, "publicKey": identity.public_pem,
+        })
+        self.assertFalse(self.b._is_signed_peer_allowed(missing))
+        self.assertEqual(self.b._trust_store.list_peers(), {})
+
+    def test_previous_release_announce_format_shows_the_defect(self):
+        # What the previous release signed: no fromPeerId. The server adds
+        # it, so the relayed copy no longer matches the signature.
+        identity = self.a._identity
+        old_style = json.dumps(p2p_module.sign_signaling(identity, {
+            "type": "DEVICE_ANNOUNCE", "peerId": self.id_a,
+            "publicKey": identity.public_pem, "fingerprint": identity.fingerprint,
+        }))
+        relayed = json.loads(_relay_like_the_server(old_style, self.id_a))
+        self.assertFalse(p2p_module.verify_signaling(relayed, identity.public_pem))
+        # The new format survives the same relay, also for a receiver that
+        # only checks the signature (the previous release).
+        relayed = json.loads(_relay_like_the_server(self._announce(self.a), self.id_a))
+        self.assertTrue(p2p_module.verify_signaling(relayed, identity.public_pem))
+
+    def _pair(self):
+        _deliver(self.b, _relay_like_the_server(self._announce(self.a), self.id_a))
+        _deliver(self.a, _relay_like_the_server(self._announce(self.b), self.id_b))
+
+    def _send(self, manager, message):
+        manager.ws_client.sent.clear()
+        manager.ws_send(message)
+        self.assertEqual(len(manager.ws_client.sent), 1)
+        return manager.ws_client.sent[0]
+
+    def test_offer_answer_and_ice_verify_after_the_relay(self):
+        self._pair()
+        offer = {"type": "offer", "sdp": "v=0"}
+        raw = self._send(self.a, {
+            "type": "OFFER", "fromPeerId": self.id_a, "toPeerId": self.id_b, "offer": offer,
+        })
+        _deliver(self.b, _relay_like_the_server(raw, self.id_a))
+        self.b._handle_offer.assert_awaited_once_with(self.id_a, offer)
+
+        answer = {"type": "answer", "sdp": "v=0"}
+        raw = self._send(self.b, {
+            "type": "ANSWER", "fromPeerId": self.id_b, "toPeerId": self.id_a, "answer": answer,
+        })
+        _deliver(self.a, _relay_like_the_server(raw, self.id_b))
+        self.a._handle_answer.assert_awaited_once_with(self.id_b, answer)
+
+        candidate = {"candidate": "candidate:1 1 udp 1 10.0.0.1 9 typ host", "sdpMid": "0",
+                     "sdpMLineIndex": 0}
+        raw = self._send(self.a, {"type": "ICE_CANDIDATE", "toPeerId": self.id_b,
+                                  "candidate": candidate})
+        self.assertEqual(json.loads(raw)["fromPeerId"], self.id_a)
+        _deliver(self.b, _relay_like_the_server(raw, self.id_a))
+        self.b._handle_ice_candidate.assert_awaited_once_with(self.id_a, candidate)
+
+    def test_offer_survives_a_server_that_relays_verbatim(self):
+        # Upstream's server forwards OFFER/ANSWER/ICE_CANDIDATE unchanged.
+        self._pair()
+        offer = {"type": "offer", "sdp": "v=0"}
+        raw = self._send(self.a, {"type": "OFFER", "toPeerId": self.id_b, "offer": offer})
+        _deliver(self.b, raw)
+        self.b._handle_offer.assert_awaited_once_with(self.id_a, offer)
+
+    def test_offer_relayed_under_another_peer_id_is_rejected(self):
+        self._pair()
+        raw = self._send(self.a, {"type": "OFFER", "toPeerId": self.id_b,
+                                  "offer": {"type": "offer", "sdp": "v=0"}})
+        with self.assertLogs(level=logging.WARNING):
+            _deliver(self.b, _relay_like_the_server(raw, str(uuid.uuid4())))
+        self.b._handle_offer.assert_not_awaited()
+
+    def test_offer_addressed_to_another_peer_is_rejected(self):
+        self._pair()
+        raw = self._send(self.a, {"type": "OFFER", "toPeerId": str(uuid.uuid4()),
+                                  "offer": {"type": "offer", "sdp": "v=0"}})
+        with self.assertLogs(level=logging.WARNING):
+            _deliver(self.b, _relay_like_the_server(raw, self.id_a))
+        self.b._handle_offer.assert_not_awaited()
+
+    def test_offer_from_a_device_that_never_announced_is_rejected(self):
+        raw = self._send(self.a, {"type": "OFFER", "toPeerId": self.id_b,
+                                  "offer": {"type": "offer", "sdp": "v=0"}})
+        with self.assertLogs(level=logging.WARNING):
+            _deliver(self.b, _relay_like_the_server(raw, self.id_a))
+        self.b._handle_offer.assert_not_awaited()
+
+    def test_unsigned_signaling_is_rejected(self):
+        # The mobile app sends OFFER/ANSWER/ICE_CANDIDATE without deviceId,
+        # ts or sig.
+        self._pair()
+        unsigned = json.dumps({"type": "OFFER", "fromPeerId": self.id_a, "toPeerId": self.id_b,
+                               "offer": {"type": "offer", "sdp": "v=0"}})
+        with self.assertLogs(level=logging.WARNING):
+            _deliver(self.b, unsigned)
+        self.b._handle_offer.assert_not_awaited()
+
+    def test_pair_accept_verifies_after_the_relay(self):
+        self._pair()
+        request = self._send(self.a, {"type": "PAIR_REQUEST"})
+        self.b.ws_client.sent.clear()
+        _deliver(self.b, _relay_like_the_server(request, self.id_a))
+        self.assertEqual(len(self.b.ws_client.sent), 1)
+        accept = self.b.ws_client.sent[0]
+        self.assertEqual(json.loads(accept)["peerId"], self.id_b)
+        _deliver(self.a, _relay_like_the_server(accept, self.id_b))
+        peers = self.a._trust_store.list_peers()
+        self.assertEqual(peers[self.b._identity.device_id]["label"], "paired")
+
+    def test_nothing_is_signed_before_a_peer_id_is_assigned(self):
+        self.a.my_peer_id = None
+        self.a._announce_device()
+        self.a.ws_send({"type": "OFFER", "toPeerId": self.id_b, "offer": {}})
+        self.a.ws_send({"type": "ICE_CANDIDATE", "toPeerId": self.id_b, "candidate": {}})
+        self.assertEqual(self.a.ws_client.sent, [])
+
+    def test_caller_supplied_peer_ids_cannot_differ_from_the_assigned_one(self):
+        raw = self._send(self.a, {"type": "OFFER", "fromPeerId": "someone-else",
+                                  "toPeerId": self.id_b, "offer": {}})
+        self.assertEqual(json.loads(raw)["fromPeerId"], self.id_a)
+
+
+class P2PAnnounceToLateJoinersTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+        self.manager = _signaling_peer(self.directory, "a")
+        self.order = []
+        self.manager.ws_client.send = lambda message: self.order.append(json.loads(message)["type"])
+
+        def handle_peer_list(peers):
+            # The real handler records room membership before anything else.
+            self.manager.peers = set(peers)
+            self.order.append("handle_peer_list")
+
+        self.manager._handle_peer_list = AsyncMock(side_effect=handle_peer_list)
+        self.me = str(uuid.uuid4())
+
+    def _peer_list(self, *peers):
+        _deliver(self.manager, json.dumps({"type": "PEER_LIST", "peers": [self.me, *peers]}))
+
+    def _assign(self):
+        _deliver(self.manager, json.dumps({"type": "ASSIGNED_ID", "peerId": self.me}))
+
+    def _announces(self):
+        return self.order.count("DEVICE_ANNOUNCE")
+
+    def test_two_devices_joining_one_after_the_other_both_learn_each_other(self):
+        directory = self.directory
+        id_a, id_b = str(uuid.uuid4()), str(uuid.uuid4())
+        a = _signaling_peer(directory, "first")
+        b = _signaling_peer(directory, "second")
+        # A joins an empty room.
+        _deliver(a, json.dumps({"type": "ASSIGNED_ID", "peerId": id_a}))
+        _deliver(a, json.dumps({"type": "PEER_LIST", "peers": [id_a]}))
+        a_first = list(a.ws_client.sent)
+        self.assertEqual(len(a_first), 1)  # nobody was there to hear it
+        a.ws_client.sent.clear()
+        a._last_announce_at -= 60
+        # B joins; the server never replays A's earlier announce.
+        _deliver(b, json.dumps({"type": "ASSIGNED_ID", "peerId": id_b}))
+        for raw in b.ws_client.sent:
+            _deliver(a, _relay_like_the_server(raw, id_b))
+        _deliver(a, json.dumps({"type": "PEER_LIST", "peers": [id_a, id_b]}))
+        _deliver(b, json.dumps({"type": "PEER_LIST", "peers": [id_a, id_b]}))
+        for raw in a.ws_client.sent:
+            _deliver(b, _relay_like_the_server(raw, id_a))
+        self.assertTrue(a._trust_store.is_trusted(b._identity.device_id))
+        self.assertTrue(b._trust_store.is_trusted(a._identity.device_id))
+
+    def test_announce_goes_out_before_offers_are_created(self):
+        self._assign()
+        self.manager._last_announce_at -= 60
+        self.order.clear()
+        self._peer_list(str(uuid.uuid4()))
+        self.assertEqual(self.order, ["DEVICE_ANNOUNCE", "handle_peer_list"])
+
+    def test_peers_already_announced_to_do_not_trigger_another(self):
+        peer = str(uuid.uuid4())
+        self._peer_list(peer)       # arrives before ASSIGNED_ID
+        self.assertEqual(self._announces(), 0)
+        self._assign()              # this announce reaches that peer
+        self.assertEqual(self._announces(), 1)
+        self.manager._last_announce_at -= 60
+        self._peer_list(peer)
+        self._peer_list(peer)
+        self.assertEqual(self._announces(), 1)
+        self.assertEqual(self.manager.loop.timers, [])
+
+    def test_a_burst_of_joins_is_coalesced_into_one_delayed_announce(self):
+        self._assign()
+        self.assertEqual(self._announces(), 1)
+        first, second, third = (str(uuid.uuid4()) for _ in range(3))
+        self._peer_list(first)
+        self._peer_list(first, second)
+        self._peer_list(first, second, third)
+        self.assertEqual(self._announces(), 1)  # still inside the interval
+        self.assertEqual(len(self.manager.loop.timers), 1)
+        timer = self.manager.loop.timers[0]
+        self.assertGreater(timer.delay, 0)
+        self.assertLessEqual(timer.delay, self.manager.ANNOUNCE_MIN_INTERVAL_SEC)
+        timer.fire()
+        self.assertEqual(self._announces(), 2)
+        self.assertEqual(self.manager._announced_peers, {first, second, third})
+        self.manager._last_announce_at -= 60
+        self._peer_list(first, second, third)
+        self.assertEqual(self._announces(), 2)
+
+    def test_a_peer_that_reconnects_under_a_new_id_is_announced_to(self):
+        self._assign()
+        first = str(uuid.uuid4())
+        self.manager._last_announce_at -= 60
+        self._peer_list(first)
+        self.assertEqual(self._announces(), 2)
+        self.manager._last_announce_at -= 60
+        self._peer_list()                      # it left
+        self._peer_list(str(uuid.uuid4()))     # and came back
+        self.assertEqual(self._announces(), 3)
+
+    def test_delayed_announce_is_dropped_after_disconnect(self):
+        self._assign()
+        self._peer_list(str(uuid.uuid4()))
+        timer = self.manager.loop.timers[0]
+        self.manager.is_connected = False
+        timer.fire()
+        self.assertEqual(self._announces(), 1)
+
+    def test_reconnect_resets_announce_state(self):
+        self._assign()
+        peer = str(uuid.uuid4())
+        self._peer_list(peer)
+        timer = self.manager.loop.timers[0]
+        asyncio.run(self.manager._prepare_reconnect_bootstrap())
+        timer.cancel.assert_called()
+        self.assertIsNone(self.manager._announce_timer)
+        self.assertEqual(self.manager._announced_peers, set())
+        self.assertIsNone(self.manager.my_peer_id)
 
 
 class _BrokenKeyring:

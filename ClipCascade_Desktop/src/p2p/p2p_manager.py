@@ -63,6 +63,12 @@ disable_handshake_redirects()
 # signaling is malformed or hostile.
 _SIGNALING_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
+# Peer-originated signaling, always signed. The server relays the first group
+# to one peer and broadcasts the second to the whole room.
+_DIRECTED_SIGNALING = frozenset({"OFFER", "ANSWER", "ICE_CANDIDATE"})
+_ROOM_SIGNALING = frozenset({"DEVICE_ANNOUNCE", "PAIR_REQUEST", "PAIR_ACCEPT", "PAIR_REJECT"})
+_SIGNED_SIGNALING = _DIRECTED_SIGNALING | _ROOM_SIGNALING
+
 
 def is_valid_signaling_id(value) -> bool:
     return isinstance(value, str) and _SIGNALING_ID.fullmatch(value) is not None
@@ -82,6 +88,8 @@ class P2PManager(ReconnectMixin, WSInterface):
     MAX_ROOM_PEERS = 64
     MAX_KNOWN_DEVICES = 64
     MAX_PUBLIC_KEY_LENGTH = 1024
+    # Peers joining in a burst are answered with one announce, not one each.
+    ANNOUNCE_MIN_INTERVAL_SEC = 5
 
     def __init__(self, config: Config, is_login_phase=True):
         install_stun_retry_guard()
@@ -123,6 +131,10 @@ class P2PManager(ReconnectMixin, WSInterface):
         # Set while the identity cannot be loaded; retrying cannot fix that.
         self.permanent_failure = None
         self._identity_failure_reported = False
+        # Room members that were present when this device last announced.
+        self._announced_peers: set = set()
+        self._last_announce_at: Optional[float] = None
+        self._announce_timer: Optional[asyncio.TimerHandle] = None
         self._trust_store = PeerTrustStore(
             trust_store_path_for_data_file(self.config.file_name)
         )
@@ -377,17 +389,86 @@ class P2PManager(ReconnectMixin, WSInterface):
         self.permanent_failure = None
         return identity
 
-    def _announce_device(self):
+    def _cancel_pending_announce(self) -> None:
+        if self._announce_timer is not None:
+            self._announce_timer.cancel()
+            self._announce_timer = None
+
+    def _announce_device(self, present_peers=()):
+        """
+        Broadcast this device's signed identity to the room.
+
+        present_peers are the room members known to be connected right now;
+        they receive this announce, so they need no further one.
+        """
+        self._cancel_pending_announce()
         identity = self._identity_or_none()
-        if identity is None:
+        if identity is None or self.my_peer_id is None:
             return
-        msg = {
+        self._last_announce_at = time.monotonic()
+        self._announced_peers = set(present_peers) - {self.my_peer_id}
+        self.ws_send({
             "type": "DEVICE_ANNOUNCE",
-            "peerId": self.my_peer_id,
             "publicKey": identity.public_pem,
             "fingerprint": identity.fingerprint,
-        }
-        self.ws_send(sign_signaling(identity, msg))
+        })
+
+    def _announce_to_new_peers(self, peer_list) -> None:
+        """
+        Announce again when the room gains a member that has not seen us.
+
+        The server does not replay earlier announces, so a device that joins
+        later would never learn this device's key and would refuse its signed
+        offers. Announces are coalesced to one per ANNOUNCE_MIN_INTERVAL_SEC.
+        """
+        if self.my_peer_id is None:
+            return  # The announce sent on ASSIGNED_ID will cover this list.
+        current = set(peer_list) - {self.my_peer_id}
+        self._announced_peers &= current
+        if not current - self._announced_peers:
+            return
+        elapsed = (
+            None if self._last_announce_at is None
+            else time.monotonic() - self._last_announce_at
+        )
+        if elapsed is None or elapsed >= self.ANNOUNCE_MIN_INTERVAL_SEC:
+            self._announce_device(current)
+        elif self._announce_timer is None:
+            self._announce_timer = self.loop.call_later(
+                self.ANNOUNCE_MIN_INTERVAL_SEC - elapsed, self._announce_after_delay
+            )
+
+    def _announce_after_delay(self) -> None:
+        self._announce_timer = None
+        if self.disconnected or self._p2p_shutting_down or not self.is_connected:
+            return
+        self._announce_device(self.peers)
+
+    def _sign_outbound(self, data: dict) -> Optional[dict]:
+        """
+        Sign a peer-originated signaling message, or return None to drop it.
+
+        The server stamps every relayed message with the sender's assigned
+        peer id ("fromPeerId", and "peerId" on room-wide messages). The
+        signature covers every field, so those fields must already hold that
+        id when the message is signed; otherwise the relayed copy differs
+        from what was signed and every receiver rejects it. It also means the
+        signature binds the message to the peer id the server assigned.
+        Nothing can be signed before that id is known.
+        """
+        if self.my_peer_id is None:
+            logging.debug("Dropping %s: no peer id assigned yet", data.get("type"))
+            return None
+        identity = self._identity_or_none()
+        if identity is None:
+            return None
+        message = {key: value for key, value in data.items() if key != "sig"}
+        message["fromPeerId"] = self.my_peer_id
+        if message.get("type") in _ROOM_SIGNALING:
+            message["peerId"] = self.my_peer_id
+        if message.get("type") == "DEVICE_ANNOUNCE" and "publicKey" not in message:
+            message["publicKey"] = identity.public_pem
+        return sign_signaling(identity, message)
 
     def _is_signed_peer_allowed(self, data: dict) -> bool:
         """Verify signature and trust for signaling messages from peers."""
@@ -403,6 +484,20 @@ class P2PManager(ReconnectMixin, WSInterface):
             if field in data and not is_valid_signaling_id(data[field]):
                 logging.warning("Rejecting signaling message type=%s with an invalid %s", msg_type, field)
                 return False
+        # The sender signs its own server-assigned peer id and the server
+        # stamps the same fields on relay, so a message that verifies below
+        # really came from the session with that peer id.
+        from_peer = data.get("fromPeerId")
+        if not is_valid_signaling_id(from_peer) or from_peer == self.my_peer_id:
+            logging.warning("Rejecting signaling message type=%s without a sender peer id", msg_type)
+            return False
+        if msg_type in _ROOM_SIGNALING and data.get("peerId") != from_peer:
+            logging.warning("Rejecting signaling message type=%s with mismatched peer ids", msg_type)
+            return False
+        if (msg_type in _DIRECTED_SIGNALING and self.my_peer_id is not None
+                and data.get("toPeerId") != self.my_peer_id):
+            logging.warning("Rejecting signaling message type=%s addressed to another peer", msg_type)
+            return False
 
         if msg_type == "DEVICE_ANNOUNCE":
             announced_pem = data.get("publicKey")
@@ -433,9 +528,7 @@ class P2PManager(ReconnectMixin, WSInterface):
                     data.get("fingerprint"),
                 )
             _remember(self._pending_public_keys, device_id, announced_pem, self.MAX_KNOWN_DEVICES)
-            peer_id = data.get("peerId") or data.get("fromPeerId")
-            if peer_id:
-                _remember(self._peer_id_to_device, peer_id, device_id, self.MAX_ROOM_PEERS)
+            _remember(self._peer_id_to_device, from_peer, device_id, self.MAX_ROOM_PEERS)
             return True
 
         # OFFER/ANSWER/ICE/PAIR_*: pin verification to trusted/pending store PEM only.
@@ -456,9 +549,7 @@ class P2PManager(ReconnectMixin, WSInterface):
         if not self._trust_store.is_trusted(device_id):
             logging.warning("Rejecting signaling from untrusted device %s", device_id)
             return False
-        from_peer = data.get("fromPeerId")
-        if from_peer:
-            _remember(self._peer_id_to_device, from_peer, device_id, self.MAX_ROOM_PEERS)
+        _remember(self._peer_id_to_device, from_peer, device_id, self.MAX_ROOM_PEERS)
         return True
 
     def _is_valid_peer_list(self, peers) -> bool:
@@ -481,7 +572,9 @@ class P2PManager(ReconnectMixin, WSInterface):
                 if self.my_peer_id is not None and self.my_peer_id != data["peerId"]:
                     await self._cleanup_peer_connections()
                 self.my_peer_id = data["peerId"]
-                self._announce_device()
+                # Everyone in a room list received so far is connected and
+                # gets this announce; later arrivals get their own.
+                self._announce_device(self.peers)
                 if self._pending_peer_list is not None:
                     pending = self._pending_peer_list
                     self._pending_peer_list = None
@@ -491,6 +584,9 @@ class P2PManager(ReconnectMixin, WSInterface):
                     logging.warning("Ignoring PEER_LIST that is malformed or larger than %s peers",
                                     self.MAX_ROOM_PEERS)
                     return
+                # Before any offer goes out, so a new member learns this
+                # device's key ahead of the signed offer that depends on it.
+                self._announce_to_new_peers(data["peers"])
                 await self._handle_peer_list(data["peers"])
             elif msg_type in {
                 "OFFER",
@@ -516,13 +612,11 @@ class P2PManager(ReconnectMixin, WSInterface):
                     # Auto-accept pair requests that already verified above.
                     identity = self._identity_or_none()
                     if identity is not None:
-                        accept = {
+                        self.ws_send({
                             "type": "PAIR_ACCEPT",
                             "toPeerId": data.get("fromPeerId"),
-                            "fromPeerId": self.my_peer_id,
                             "publicKey": identity.public_pem,
-                        }
-                        self.ws_send(sign_signaling(identity, accept))
+                        })
                 elif msg_type == "PAIR_ACCEPT":
                     device_id = data.get("deviceId")
                     pem = data.get("publicKey")
@@ -541,6 +635,8 @@ class P2PManager(ReconnectMixin, WSInterface):
         """
         self.my_peer_id = None
         self._pending_peer_list = None
+        self._cancel_pending_announce()
+        self._announced_peers = set()
         await self._cleanup_peer_connections(clear_bootstrap_state=False)
 
     def _on_ws_open(self, ws, *args):
@@ -575,20 +671,10 @@ class P2PManager(ReconnectMixin, WSInterface):
                 return
 
             # Sign peer-originated signaling (not server-only types).
-            if data.get("type") in {
-                "OFFER",
-                "ANSWER",
-                "ICE_CANDIDATE",
-                "DEVICE_ANNOUNCE",
-                "PAIR_REQUEST",
-                "PAIR_ACCEPT",
-            } and "sig" not in data:
-                identity = self._identity_or_none()
-                if identity is None:
+            if data.get("type") in _SIGNED_SIGNALING:
+                data = self._sign_outbound(data)
+                if data is None:
                     return
-                if data.get("type") == "DEVICE_ANNOUNCE" and "publicKey" not in data:
-                    data["publicKey"] = identity.public_pem
-                data = sign_signaling(identity, data)
 
             message = json.dumps(data)
             logging.debug("\n>>> " + message)
@@ -669,6 +755,8 @@ class P2PManager(ReconnectMixin, WSInterface):
         for peer_id in list(self._peer_connection_deadlines):
             self._cancel_peer_connection_deadline(peer_id)
         self._cancel_dc_heartbeat()
+        self._cancel_pending_announce()
+        self._announced_peers = set()
         self.reset_sending_fragment_id()
         self.clipboard_manager.cancel_preparation()
         self.reset_receiving_fragments()
