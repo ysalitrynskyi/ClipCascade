@@ -153,7 +153,7 @@ csrf = response.json()
 session.headers[csrf["headerName"]] = csrf["token"]
 
 # Reuse session for authenticated requests, including JSON mutations:
-# session.put(base + "/update-password", json={"newPassword": new_digest}, timeout=15)
+# session.put(base + "/update-password", json={"currentPassword": current_digest, "newPassword": new_digest}, timeout=15)
 ```
 
 Password fields in signup, registration, and password updates use the same
@@ -278,7 +278,7 @@ All routes here require a logged-in user, including the configuration endpoints.
 | GET | `/server-version` | `{"version":"..."}` for the running server. |
 | GET | `/clipbinary/recipients` | P2S only. `{"format":"ccb1","recipients":[{"id":"<STOMP session ID>","binary":true}]}` for the authenticated username; `Cache-Control: no-store`. See [P2S capabilities](#p2s-transfer-capabilities-and-recipient-discovery). |
 | GET | `/latest-server-version` | JSON fetched from the project's version URL; fields follow that upstream document. Can return `400` if fetching/parsing fails. |
-| PUT | `/update-password` | JSON `{"newPassword":"<SHA3-512 digest>"}`. Updates the current user's password and expires their sessions. |
+| PUT | `/update-password` | JSON `{"currentPassword":"<SHA3-512 digest>","newPassword":"<SHA3-512 digest>"}`. Updates the current user's password after checking the current one, and expires their sessions. A wrong or missing `currentPassword` returns `400`. |
 | DELETE | `/logout-session` | No body. Logs the current user out of all active sessions; returns a plain-text status. |
 
 ## Admin HTTP endpoints
@@ -307,7 +307,7 @@ All `/admin/*` routes below require an authenticated `ADMIN`. Mutations use
 | GET | `/admin/bfa-snapshot/page` | Paginated tracker rows, one per username/source IP. |
 | POST | `/admin/register-user` | JSON `{"username":"alice","password":"<SHA3-512 digest>","role":"USER","enabled":true}`. `enabled` defaults to `true` if omitted. |
 | PUT | `/admin/toggle-user-status` | JSON `{"username":"alice","enabled":"false"}` (string value). Expires the target user's sessions. |
-| PUT | `/admin/update-user-password` | JSON `{"username":"alice","newPassword":"<SHA3-512 digest>"}`. Expires the target user's sessions. |
+| PUT | `/admin/update-user-password` | JSON `{"username":"alice","newPassword":"<SHA3-512 digest>"}`. Expires the target user's sessions. Refused with `400` when `username` is the calling admin's own account; use `/update-password`, which checks the current password. |
 | PUT | `/admin/update-username` | JSON `{"oldUsername":"alice","newUsername":"alice2"}`. Expires sessions for the old username. |
 | PUT | `/admin/unlock-user` | JSON `{"username":"alice"}`. Clears user and per-IP lockout timers while retaining the tracker entry. |
 | DELETE | `/admin/delete-user` | JSON `{"username":"alice"}`. Expires sessions; the admin cannot be deleted. |
@@ -400,7 +400,8 @@ path; do not use string matching as a substitute for status handling.
 The status-update endpoint parses its string `enabled` with
 `Boolean.parseBoolean`: only case-insensitive `"true"` enables; other/missing values
 become false. Always send an explicit `"true"` or `"false"`. Registration's `enabled`
-is a JSON boolean instead. Password updates do not require an `oldPassword` field.
+is a JSON boolean instead. `/update-password` requires `currentPassword`; the admin
+route takes none and therefore refuses the calling admin's own account.
 Rename can also rename the admin and invalidates its sessions if it is the target.
 Deleting or renaming marks old user-info records for deletion, which can prevent
 immediate reuse of the old name until startup cleanup. There is no user-facing
