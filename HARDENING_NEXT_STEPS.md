@@ -18,7 +18,8 @@ v3.5.1.
   cookie grew the table without bound).
 - An open WebSocket closes when the login session it was opened with ends: logout, expiry or
   revocation (before, expiry left it open). A connected socket keeps its session from expiring
-  while idle.
+  while idle. The periodic check closes a socket only when two rounds in a row (20 s apart) miss
+  its login: logging in again on a session kept in the database hides it from one round.
 - The admin page can no longer change the admin's own password; the account page, which asks
   for the current password, does that.
 - The per-user socket cap holds under parallel connects.
@@ -26,7 +27,10 @@ v3.5.1.
   payload, so a sender cannot understate it.
 - `CC_TRUSTED_PROXY_CIDRS` and `CC_FORWARDED_HEADER` can also be set as Spring properties, and
   every compose file passes them through from `.env`. The reverse-proxy example uses a named
-  volume and trusts only the bundled proxy's own address.
+  volume and trusts only the bundled proxy's own address. **Upgrading a reverse-proxy install:**
+  earlier copies kept the database in `./cc_users`; move it first
+  ([`reverse-proxy/README.md`](ClipCascade_Server/reverse-proxy/README.md#upgrading-from-an-earlier-copy-of-these-files)),
+  or the server starts on a new, empty database.
 - `CC_SERVER_DB_PASSWORD` must be `<file password> <user password>`. The example placeholders
   are refused, and so is upstream's public default for a new database; that default is still
   accepted for an existing upstream database being migrated.
@@ -41,15 +45,22 @@ v3.5.1.
   ([`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md#cleartext-http-allow-list)). Before, a
   backslash in the host (`http://evil.com\.ts.net`) passed as a Tailscale name while the HTTP
   stack sent the login to `evil.com` in cleartext. Link-local `169.254.0.0/16` and the other
-  special ranges now need HTTPS.
-- Received file names are cleaned instead of failing the whole batch; mobile now also takes at
-  most 1000 files per item.
+  special ranges now need HTTPS. Only ASCII whitespace is trimmed around a typed URL, on both
+  clients alike.
+- Received file names are cleaned instead of failing the whole batch, by the same rules on both
+  clients (a Windows device name such as `CON` is prefixed, also when shortening produces one);
+  mobile now also takes at most 1000 files per item.
 - Nothing is fetched at startup for the Donate link; it fetches upstream's metadata only when
   clicked. Update checks are unchanged. Mobile's GitHub and help links point at this fork.
 - When the server ends a session, both clients sign in again with saved credentials (after
-  about 5 s, 15 s and 60 s, then every 5 minutes), or show once that they are signed out.
+  about 5 s, 15 s and 60 s, then every 5 minutes), or show once that they are signed out. A
+  refused sign-in is tried once more two minutes later, because the server's lockout after
+  failed logins looks like a wrong password. With encryption on, no password is saved, so a
+  client cannot sign in again by itself: set `CC_SESSION_PERSISTENCE_ENABLED=true` on the
+  server so that a restart does not end every session.
 - A P2P message is checked against the clock by the arrival of its first fragment, and the first
-  clock-skew rejection in a run tells the user to check the date and time settings.
+  clock-skew rejection in a run tells the user to check the date and time settings. Only a
+  message that decrypts and is not a replay can raise that notice.
 - At each start the send counter jumps to at least the current time in milliseconds times 1000,
   so a lost or restored DATA file no longer restarts counters that peers already saw. Older
   clients accept these counters as they are.
@@ -58,7 +69,8 @@ v3.5.1.
   the mobile app allocate hundreds of MB, and would crash an iOS build.
 - Desktop: P2P signed signaling works with this fork's server. It never did, because the server
   adds a field to every relayed announce that the signature did not cover. A device that joins
-  second now also gets the first one's announce, without a reconnect. Checked with two desktops
+  second now also gets the first one's announce, without a reconnect, and offers to it wait for
+  that announce instead of being dropped. Checked with two desktops
   through a real server: both trusted each other and every item arrived. Desktops from
   v3.5.1-hardened.1 or earlier still sign the old way, so in P2P mode every desktop needs this
   release.
@@ -68,8 +80,23 @@ v3.5.1.
   requirement files keep pyOpenSSL below 26.5 until aiortc is raised to 1.17 or later.
 - Desktop: the `allow_legacy_v1` opt-in (off by default) now also covers relayed (P2S) messages.
 - Desktop: secrets are kept only in the platform keyring backend, plaintext keyring backends are
-  refused, and keyring entries from upstream 3.5.x are migrated on first start.
-- Mobile: clipboard images are capped at 16 megapixels (was 40).
+  refused, and keyring entries from upstream 3.5.x are migrated on first start. A secret the
+  keyring refused is not written again on every clipboard send, only after a new value, a logout
+  or a restart. A P2P device identity is used only once the keyring has stored it; without a
+  credential store P2P stops with one message instead of making a new identity at every start.
+- Mobile: clipboard images are capped at 16 megapixels (was 40). On Android 9 and later an image
+  above the cap is scaled to it, not to the next power of two below it, which kept as little as a
+  quarter (a 24 MP photo arrived as 6 MP).
+- Mobile: the Quick Settings tile and the notification's "Share clipboard now" action read the
+  clipboard once the app's window has focus. They used to read it while the app was still coming
+  to the front, before Android allows a read, so a tap made while sync was running shared
+  nothing. The notification action is also handled when another app is in front; it used to
+  work only while ClipCascade was on screen.
+- Mobile: reopening, from Recents, a task that the Quick Settings tile started no longer captures
+  the clipboard a second time. A tile tap made while sync was off is dropped instead of being
+  reported as expired whenever sync next starts.
+- Mobile: a session recovered by signing in again keeps its CSRF token in the keychain like the
+  other secrets, and the login page is recognised when the server URL names its default port.
 
 **CI and release**
 
@@ -82,6 +109,13 @@ v3.5.1.
   a reason and an expiry date. The pushed layers are compared with the scanned ones.
 - `pip-audit` gates the Linux, Windows and macOS desktop dependency sets, with a reviewed
   exception list.
+- The server jar is built in a job without registry or signing rights. The image is pushed by
+  digest, and its tags move only after its layers match the scanned ones and it is attested.
+- The release waits for the image and lists it as missing when the registry has no image built
+  from the tagged commit, instead of telling people to pull it.
+- The Android APK is a release build (JavaScript bundled, not debuggable) also when it is signed
+  with the debug key. v3.5.1-hardened.1's `ClipCascade-debug.apk` was a debug build without its
+  JavaScript: it started only next to a Metro development server. CI now builds the same APK.
 - Releases carry `SHA256SUMS` and signed build provenance for every file, and every pushed image
   has its own attestation ([`docs/SIGNING.md`](docs/SIGNING.md)). The notes start with the tag
   message and list any file a failed job left out.
@@ -105,7 +139,13 @@ v3.5.1.
 - There is no tested procedure for rotating the H2 database's file and user passwords, so a
   server migrated from upstream keeps upstream's public default until one exists
   ([`docs/MIGRATE_EXISTING_DOCKER.md`](docs/MIGRATE_EXISTING_DOCKER.md)).
-- TODO(coordinator): list the checks that need a real device and were not run.
+- The Android app was checked on an Android 15 emulator only, as the release APK in P2S mode:
+  sign-in, text in both directions, image scaling, the tile (also reopened from Recents, and
+  after a tap made while sync was off) and the notification action. Not yet checked on a real
+  phone: a vendor battery manager stopping the sync service, image scaling on a low-RAM phone
+  or on Android 8 (which keeps the power-of-two scaling), saving received files to a chosen
+  folder, secrets after a reboot, and P2P mode. The iOS app was not built or run for this
+  release.
 
 ## v3.5.1-hardened.1: upstream 3.5.1 merge (2026-12-04)
 
