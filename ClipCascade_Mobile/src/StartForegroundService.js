@@ -38,6 +38,8 @@ import {fragmentClipboard, yieldClipboardEvents, ClipboardJobs, ClipboardSuperse
 import {
   getDataFromAsyncStorage,
   getMultipleDataFromAsyncStorage,
+  SECRET_KEYS,
+  setSecret,
 } from './AsyncStorageManagement';
 import {
   ReplayCache,
@@ -202,6 +204,18 @@ module.exports = async (inputData = null) => {
         console.warn('Could not show clock skew notification', notificationError);
       }
     };
+    // What a background sign-in saves. Secrets (the new session's CSRF token)
+    // go to the keychain, where the app reads them first; the run store is
+    // plaintext and would leave the app logging out with the old token.
+    const saveRecoveredSetting = async (key, value) => {
+      if (!SECRET_KEYS.has(key)) {
+        await setDataInAsyncStorage(key, value);
+        return;
+      }
+      if (run.isOwner()) {
+        await setSecret(key, value);
+      }
+    };
     // A dead session is repaired with the saved credentials, paced by a
     // backoff that lasts for the whole run, not one reconnect.
     const sessionRecovery = createSessionRecovery({
@@ -212,7 +226,7 @@ module.exports = async (inputData = null) => {
           fetchRequest: fetch,
           signal: serviceController.signal,
           readSetting: getDataFromAsyncStorage,
-          saveSetting: setDataInAsyncStorage,
+          saveSetting: saveRecoveredSetting,
         }),
     });
     // Without usable credentials there is nothing to retry: say so once, stop

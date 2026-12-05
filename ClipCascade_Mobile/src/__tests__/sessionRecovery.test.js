@@ -394,14 +394,23 @@ describe('sync service with a dead session', () => {
   test('logs in again by itself and connects', async () => {
     const server = fakeServer();
     global.fetch = server.fetch;
-    const service = startService({save_password: 'true', password: 'secret'});
+    // The keychain still holds the dead session's token, as after a UI login.
+    const service = startService({
+      save_password: 'true',
+      password: 'secret',
+      csrf_token: 'dead-session-token',
+    });
     const {__clients} = require('@stomp/stompjs');
     const before = __clients.length;
     await waitFor(() => __clients[before]?.subscriptions.length === 1);
     expect(server.logins).toBe(1);
     expect(flags.session_expired).toBeUndefined();
     expect(signedOutNotifications()).toHaveLength(0);
+    // Logout reads the token from here; it must be the new session's.
     expect(await getDataFromAsyncStorage('csrf_token')).toBe('fresh-csrf');
+    // Only in the keychain: never in the plaintext run store or AsyncStorage.
+    expect(flags.csrf_token).toBeUndefined();
+    expect(await AsyncStorage.getItem('csrf_token')).toBeNull();
     flags.wsIsRunning = 'false';
     await AsyncStorage.setItem('wsIsRunning', JSON.stringify('false'));
     await service;
