@@ -97,6 +97,10 @@ v3.5.1.
   reported as expired whenever sync next starts.
 - Mobile: a session recovered by signing in again keeps its CSRF token in the keychain like the
   other secrets, and the login page is recognised when the server URL names its default port.
+- Mobile: the notification library's tap-handling activity is no longer exported. Notifee
+  declares it exported with no permission, so any app on the phone could start it with a made-up
+  notification tap and reach the app's notification handlers, for example "Share clipboard now".
+  Notifications reach it through PendingIntents, which do not need it exported.
 
 **CI and release**
 
