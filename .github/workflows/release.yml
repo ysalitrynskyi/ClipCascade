@@ -115,6 +115,8 @@ jobs:
     # secrets, so they are released only to jobs that pass its protection rules
     # (Settings > Environments > release). See docs/SIGNING.md.
     environment: release
+    outputs:
+      signed: ${{ steps.keystore.outputs.signed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -143,11 +145,13 @@ jobs:
         run: cp gradle.properties.example gradle.properties
 
       # Release signing needs a keystore this repository does not carry. With
-      # the secrets configured the workflow produces a signed release APK;
-      # without them it produces a release build signed with the debug key,
-      # which installs fine and is labelled as such on the release rather than
-      # being silently absent. The keystore goes to the runner's temp
-      # directory, outside the checkout.
+      # the secrets configured the workflow builds and attaches a signed
+      # release APK. Without them it still builds the APK, to prove the app
+      # builds with its JavaScript, but attaches nothing: the only other key
+      # is React Native's template debug key, which is public, so anyone could
+      # sign an "update" that Android would install over such an APK, keeping
+      # the app's data. The release notes say why there is no APK. The
+      # keystore goes to the runner's temp directory, outside the checkout.
       - name: Decode upload keystore (if configured)
         id: keystore
         env:
@@ -160,7 +164,7 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "No ANDROID_KEYSTORE_BASE64 secret; building a debug-signed APK."
+            echo "No ANDROID_KEYSTORE_BASE64 secret; the APK is built as a check and not attached."
           fi
 
       # Gradle reads ORG_GRADLE_PROJECT_<name> as the project property <name>
@@ -180,27 +184,28 @@ jobs:
           ls -la ClipCascade.apk
           unzip -l ClipCascade.apk | grep -q 'assets/index.android.bundle'
 
-      # A release build, not a debug one: a debug build carries no JavaScript
-      # (it expects a Metro server, so it shows only an error on a phone) and
-      # is debuggable. The check below fails the job if the bundle is missing.
-      - name: Build debug-signed APK
+      # The same release build signed with the debug key, as a check only; it
+      # stays on the runner. The bundle check fails the job if the JavaScript
+      # is missing, as it was from v3.5.1-hardened.1's debug build.
+      - name: Build the APK as a check (not attached)
         if: steps.keystore.outputs.signed != 'true'
         working-directory: ClipCascade_Mobile/src/android
         run: |
           chmod +x ./gradlew
           ./gradlew assembleRelease -PsignReleaseWithDebugKey=true --no-daemon
-          find app/build/outputs/apk/release -name "*.apk" -exec cp {} ClipCascade-debug.apk \;
-          ls -la ClipCascade-debug.apk
-          unzip -l ClipCascade-debug.apk | grep -q 'assets/index.android.bundle'
+          apk=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          ls -la "$apk"
+          unzip -l "$apk" | grep -q 'assets/index.android.bundle'
 
       - name: Remove the keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/upload.keystore"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.keystore.outputs.signed == 'true'
         with:
           name: release-android
-          path: ClipCascade_Mobile/src/android/*.apk
+          path: ClipCascade_Mobile/src/android/ClipCascade.apk
           if-no-files-found: error
 
   desktop:
@@ -393,7 +398,8 @@ jobs:
       - name: Release notes
         env:
           SERVER: ${{ needs.server.result }}
-          ANDROID: ${{ needs.android.result }}
+          # A successful job without a signing key attaches no APK on purpose.
+          ANDROID: ${{ needs.android.result == 'success' && needs.android.outputs.signed != 'true' && 'unsigned' || needs.android.result }}
           DESKTOP: ${{ needs.desktop.result }}
           DESKTOP_SOURCE: ${{ needs.desktop-source.result }}
           IMAGE: ${{ needs.image.result }}

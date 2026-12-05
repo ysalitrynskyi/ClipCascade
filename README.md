@@ -97,11 +97,12 @@ open a port to the internet. See [`docs/TAILSCALE.md`](docs/TAILSCALE.md).
 > against this server, and vice versa.
 
 Each [release](https://github.com/ysalitrynskyi/ClipCascade/releases) carries the Windows `.exe`,
-the Apple silicon macOS `.zip`, an Android APK (debug-signed unless the release notes say
-otherwise), the Linux desktop source archive and the server jar, with a `SHA256SUMS` file and a
-signed build provenance attestation for each; [`docs/SIGNING.md`](docs/SIGNING.md) shows how to
-check them. If a platform build failed, the release notes list what is missing. Or build from
-source as below.
+the Apple silicon macOS `.zip`, the Linux desktop source archive and the server jar, with a
+`SHA256SUMS` file and a signed build provenance attestation for each;
+[`docs/SIGNING.md`](docs/SIGNING.md) shows how to check them. An Android APK is attached only
+when the release workflow has a signing key of this repository's own, and none is set up yet,
+so build the Android app yourself ([Android](#android) below). If a platform build failed, the
+release notes list what is missing. Or build everything from source as below.
 
 ### Desktop (Windows, macOS, Linux)
 

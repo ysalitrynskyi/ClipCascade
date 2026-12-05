@@ -12,11 +12,13 @@ Usage:
 
 --tag-repo is a checkout holding the tag (to read its message); --result
 passes each build job's result (success, failure, cancelled, skipped) so the
-missing-file lines can say what happened. The container image comes from
-another workflow: --result image=RESULT says whether it was found in the
-registry, and without it the image is assumed published. GITHUB_REPOSITORY,
-GITHUB_SERVER_URL and GITHUB_RUN_ID, when set, name the repository and link
-the workflow run.
+missing-file lines can say what happened. android=unsigned means the APK
+built but no release signing key was configured, so none is attached on
+purpose; the notes say why instead of listing it as missing. The container
+image comes from another workflow: --result image=RESULT says whether it was
+found in the registry, and without it the image is assumed published.
+GITHUB_REPOSITORY, GITHUB_SERVER_URL and GITHUB_RUN_ID, when set, name the
+repository and link the workflow run.
 """
 
 from __future__ import annotations
@@ -31,18 +33,25 @@ from pathlib import Path
 # What every release should carry: label, file name patterns, building job.
 EXPECTED = (
     ("Server jar", ("*.jar",), "server"),
-    ("Android APK", ("ClipCascade.apk", "ClipCascade-debug.apk"), "android"),
+    ("Android APK", ("ClipCascade.apk",), "android"),
     ("Windows desktop app", ("*.exe",), "desktop"),
     ("macOS desktop app (Apple silicon)", ("ClipCascade-macOS-*.zip",), "desktop"),
     ("Linux desktop source archive", ("*.tar.xz",), "desktop-source"),
 )
 
-DEBUG_APK_NOTE = (
-    "> The Android APK is **debug-signed**: no release signing key was available to this "
-    "build. It is a release build and installs normally, but you may need to allow "
-    "installation from unknown sources, and it cannot be installed over a differently "
-    "signed build."
-)
+# The android job's result when the APK built but no release signing key was
+# configured: release.yml then attaches nothing (see unsigned_apk_note).
+UNSIGNED = "unsigned"
+
+
+def unsigned_apk_note(base: str) -> str:
+    return (
+        "**No Android APK is attached:** this repository has no release signing key yet. "
+        "The only other key is React Native's template debug key, which is public, so anyone "
+        "could sign an \"update\" with it that Android would install over the app, keeping its "
+        "data. To use the Android app, build and sign it with your own key "
+        f"([docs/SIGNING.md]({base}/blob/main/docs/SIGNING.md))."
+    )
 
 
 def tag_message(repo: Path, tag: str) -> str:
@@ -83,6 +92,8 @@ def missing_assets(files: list[str], results: dict[str, str]) -> list[str]:
     lines = []
     for label, patterns, job in EXPECTED:
         if any(fnmatch(name, pattern) for name in files for pattern in patterns):
+            continue
+        if results.get(job) == UNSIGNED:
             continue
         why = job_outcome(job, results.get(job, ""), "produced no file")
         lines.append(f"- {label} — {why}.")
@@ -134,12 +145,15 @@ def build_notes(
         f"[docs/MIGRATE_EXISTING_DOCKER.md]({base}/blob/main/docs/MIGRATE_EXISTING_DOCKER.md) "
         "first: the volume needs a `chown` and the H2 password must match."
     )
-    parts.append(
+    clients = (
         "### Clients\n\n"
         "**Use clients from this fork, not upstream.** Protocol v2 is enforced end to end and "
         "the fix that makes it work over the default transport is client-side, so an upstream "
         "client will not sync against a server from this fork."
     )
+    if results.get("android") == UNSIGNED:
+        clients += "\n\n" + unsigned_apk_note(base)
+    parts.append(clients)
     verify_image = f"gh attestation verify oci://{image}:{tag} -R {repository}\n" if published else ""
     parts.append(
         "### Verify the downloads\n\n"
@@ -153,8 +167,6 @@ def build_notes(
         + verify_image
         + "```"
     )
-    if "ClipCascade-debug.apk" in files:
-        parts.append(DEBUG_APK_NOTE)
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
 

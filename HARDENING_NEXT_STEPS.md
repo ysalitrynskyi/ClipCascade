@@ -119,9 +119,13 @@ v3.5.1.
   digest, and its tags move only after its layers match the scanned ones and it is attested.
 - The release waits for the image and lists it as missing when the registry has no image built
   from the tagged commit, instead of telling people to pull it.
-- The Android APK is a release build (JavaScript bundled, not debuggable) also when it is signed
-  with the debug key. v3.5.1-hardened.1's `ClipCascade-debug.apk` was a debug build without its
-  JavaScript: it started only next to a Metro development server. CI now builds the same APK.
+- Releases attach no APK signed with the debug key any more. That key is React Native's
+  template key, which is public, so anyone could sign an "update" that Android installs over the
+  app, keeping its data and stored secrets. Without a signing key of this repository's own (none
+  is set up yet) a release attaches no APK and its notes say why; the workflow, and CI, still
+  build the APK as a check that it carries its JavaScript. v3.5.1-hardened.1's
+  `ClipCascade-debug.apk` was a debug build without its JavaScript, signed with that public key:
+  it started only next to a Metro development server.
 - Releases carry `SHA256SUMS` and signed build provenance for every file, and every pushed image
   has its own attestation ([`docs/SIGNING.md`](docs/SIGNING.md)). The notes start with the tag
   message and list any file a failed job left out.

@@ -111,7 +111,7 @@ class ReleaseNotesTest(unittest.TestCase):
     def test_complete_release_has_no_missing_section(self):
         notes = self.notes(self.ALL)
         self.assertNotIn("Missing from this release", notes)
-        self.assertNotIn("debug-signed", notes)
+        self.assertNotIn("No Android APK is attached", notes)
         self.assertIn("docker pull ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
         self.assertIn("gh attestation verify oci://ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
 
@@ -144,11 +144,20 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("docker pull ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
         self.assertIn("gh attestation verify oci://ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
 
-    def test_debug_apk_is_labelled(self):
-        files = [name for name in self.ALL if name != "ClipCascade.apk"] + ["ClipCascade-debug.apk"]
-        notes = self.notes(files)
-        self.assertIn("**debug-signed**", notes)
+    def test_apk_left_out_for_want_of_a_signing_key_is_explained_not_missing(self):
+        files = [name for name in self.ALL if name != "ClipCascade.apk"]
+        notes = self.notes(files, results={"android": "unsigned"})
+        self.assertIn("**No Android APK is attached:**", notes)
+        self.assertIn("https://github.com/ysalitrynskyi/ClipCascade/blob/main/docs/SIGNING.md", notes)
         self.assertNotIn("Missing from this release", notes)
+        # Under the clients heading, not after the download instructions.
+        self.assertLess(notes.index("### Clients"), notes.index("No Android APK is attached"))
+        self.assertLess(notes.index("No Android APK is attached"), notes.index("### Verify the downloads"))
+
+    def test_a_debug_signed_apk_does_not_count_as_the_apk(self):
+        files = [name for name in self.ALL if name != "ClipCascade.apk"] + ["ClipCascade-debug.apk"]
+        notes = self.notes(files, results={"android": "success"})
+        self.assertIn("- Android APK — the `android` job produced no file.", notes)
 
     def test_tag_message_comes_first(self):
         notes = self.notes(self.ALL, message="ClipCascade 3.5.1, hardened.2\n\nWhat changed.")
@@ -168,14 +177,14 @@ class ReleaseNotesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp, "dist")
             dist.mkdir()
-            for name in ("ClipCascade-Server-JRE_21.jar", "ClipCascade-debug.apk", "SHA256SUMS"):
+            for name in ("ClipCascade-Server-JRE_21.jar", "SHA256SUMS"):
                 Path(dist, name).write_bytes(b"x")
             output = Path(tmp, "notes.md")
             env = dict(os.environ, GITHUB_REPOSITORY="Owner/ClipCascade",
                        GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="42")
             result = run(
                 "release-notes.py", "--tag", "v3.5.1-hardened.2", "--dist", str(dist),
-                "--result", "server=success", "--result", "android=success",
+                "--result", "server=success", "--result", "android=unsigned",
                 "--result", "desktop=failure", "--result", "desktop-source=skipped",
                 "--result", "image=success",
                 "--output", str(output), env=env,
@@ -187,7 +196,9 @@ class ReleaseNotesTest(unittest.TestCase):
             self.assertIn("- Linux desktop source archive — the `desktop-source` job did not run.", notes)
             self.assertIn("https://github.com/Owner/ClipCascade/actions/runs/42", notes)
             self.assertIn("docker pull ghcr.io/owner/clipcascade:v3.5.1-hardened.2", notes)
-            self.assertIn("**debug-signed**", notes)
+            self.assertIn("**No Android APK is attached:**", notes)
+            self.assertIn("https://github.com/Owner/ClipCascade/blob/main/docs/SIGNING.md", notes)
+            self.assertNotIn("- Android APK —", notes)
 
 
 if __name__ == "__main__":
