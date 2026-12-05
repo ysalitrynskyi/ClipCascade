@@ -58,7 +58,7 @@ def available_backend():
 
 def _platform_backends():
     """
-    The credential stores this app may use, best first.
+    The credential stores this app may use.
 
     The list is fixed per platform. python-keyring's own selection is not
     consulted, so neither PYTHON_KEYRING_BACKEND, a keyringrc file nor an
@@ -77,7 +77,7 @@ def _platform_backends():
 
     stores = [Keyring]
     try:
-        # KDE sessions without a Secret Service provider.
+        # KDE sessions, where KWallet may be the only store or the preferred one.
         from keyring.backends import kwallet
 
         stores.append(kwallet.DBusKeyring)
@@ -87,16 +87,25 @@ def _platform_backends():
 
 
 def backend():
+    """
+    The usable store with the highest priority among the platform's stores.
+
+    Between the two Linux stores this is the one python-keyring would pick
+    too, so logins saved by earlier versions stay where they are found.
+    """
+    best = None
     first_error = None
     for store_class in _platform_backends():
         try:
             store = store_class()
-            if store.priority > 0:
-                return store
+            if store.priority > 0 and (best is None or store.priority > best.priority):
+                best = store
         except Exception as error:
             # The first store's error says whether the service is merely not
             # ready yet, which is what the startup retry looks for.
             first_error = first_error or error
+    if best is not None:
+        return best
     if first_error is not None:
         raise first_error
     raise RuntimeError("Platform credential store is unavailable")

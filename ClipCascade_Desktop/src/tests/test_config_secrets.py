@@ -228,7 +228,7 @@ class PinnedBackendTests(_DataFileCase):
             self.assertTrue(reloaded.credential_load_error)
         self._assert_default_backend_untouched()
 
-    def test_backend_takes_the_first_usable_store_in_the_fixed_list(self):
+    def test_backend_takes_the_best_usable_store_in_the_fixed_list(self):
         class Broken:
             def __init__(self):
                 raise RuntimeError("service not running")
@@ -236,10 +236,23 @@ class PinnedBackendTests(_DataFileCase):
         class Usable:
             priority = 4
 
-        with patch.object(secret_storage, "_platform_backends", return_value=[Broken, Usable]):
-            self.assertIsInstance(secret_storage.backend(), Usable)
-        with patch.object(secret_storage, "_platform_backends", return_value=[Broken]):
+        class Preferred:
+            priority = 5.1
+
+        class Unusable:
+            priority = 0
+
+        for stores, expected in (
+            ([Broken, Usable], Usable), ([Usable, Preferred], Preferred),
+            ([Preferred, Usable], Preferred), ([Unusable, Usable], Usable),
+        ):
+            with patch.object(secret_storage, "_platform_backends", return_value=stores):
+                self.assertIsInstance(secret_storage.backend(), expected)
+        with patch.object(secret_storage, "_platform_backends", return_value=[Broken, Unusable]):
             with self.assertRaisesRegex(RuntimeError, "service not running"):
+                secret_storage.backend()
+        with patch.object(secret_storage, "_platform_backends", return_value=[Unusable]):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 secret_storage.backend()
 
     def test_the_fixed_list_holds_only_os_credential_stores(self):
@@ -326,6 +339,44 @@ class KeyringWriteTests(_DataFileCase):
         config.data["csrf_token"] = ""
         self.assertTrue(config.save())
         self.assertEqual(self.store.writes(), [("delete", config._secret_account("csrf_token"))])
+
+    def test_a_failed_removal_is_not_repeated_on_every_save(self):
+        config = self._config()
+        self._login(config)
+        config.data.update(password="hash", save_password=True)
+        self.assertTrue(config.save())
+        self.store.delete_error = RuntimeError("denied")
+        self.store.read_error = RuntimeError("denied")
+        with self.assertLogs(level=logging.WARNING):
+            config.save_preferences({"save_password": False})
+            config.data["password"] = ""
+            self.assertFalse(config.save())
+        self.store.calls.clear()
+        with self.assertNoLogs(level=logging.WARNING):
+            for counter in range(20):
+                config.data["send_counter"] = counter
+                self.assertFalse(config.save())
+        self.assertEqual(self.store.calls, [])
+        # A logout asks again.
+        self.store.delete_error = self.store.read_error = None
+        self.assertTrue(config.clear_secrets())
+        self.assertTrue(config.save())
+        self.assertEqual(self.store.store, {})
+
+    def test_an_old_entry_that_cannot_be_deleted_is_left_for_the_next_start(self):
+        ref = "0123456789abcdef"
+        self._write({"username": "u", "server_url": "https://clip.example.com", "secret_ref": ref})
+        self.store.store[(SERVICE, ref)] = "not json"
+        self.store.delete_error = RuntimeError("denied")
+        config = self._config()
+        with self.assertLogs(level=logging.WARNING):
+            self.assertTrue(config.load())
+        self.store.calls.clear()
+        for counter in range(5):
+            config.data["send_counter"] = counter
+            self.assertTrue(config.save())
+        self.assertEqual(self.store.calls, [])
+        self.assertEqual(self._read()["secret_ref"], ref)
 
     def test_a_failed_write_is_retried_on_the_next_save(self):
         config = self._config()

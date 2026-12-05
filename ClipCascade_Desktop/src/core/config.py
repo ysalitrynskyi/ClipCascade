@@ -80,9 +80,11 @@ class Config:
         # send counter), and without this record each send rewrote all four
         # entries, which on a locked keychain means an OS prompt per copy.
         self._keyring_state = {}
-        # Entries that a logout could not remove from the credential store.
+        # Cleared secrets whose keyring entry could not be removed. save()
+        # does not try again by itself (that could mean an OS prompt on every
+        # clipboard send); the next logout or a new value for the key does.
         self._unremoved_secrets = set()
-        self._removal_just_failed = set()
+        self._unremoved_reported = set()
         # Account of the single keyring entry written by builds that had an
         # optional "use keyring" mode, until its content has been moved to
         # the per-secret accounts and the entry deleted.
@@ -146,11 +148,15 @@ class Config:
             )
             return False
         if self._unremoved_secrets:
-            logging.warning(
-                "Cleared login secrets could not be removed from the OS keyring: %s",
-                ", ".join(sorted(self._unremoved_secrets)),
-            )
+            if self._unremoved_reported != self._unremoved_secrets:
+                # Once per change, not once per clipboard send.
+                self._unremoved_reported = set(self._unremoved_secrets)
+                logging.warning(
+                    "Cleared login secrets could not be removed from the OS keyring: %s",
+                    ", ".join(sorted(self._unremoved_secrets)),
+                )
             return False
+        self._unremoved_reported = set()
         return True
 
     def save_preferences(self, updates):
@@ -421,7 +427,6 @@ class Config:
         persisted = set()
         keyring = None
         looked_up = False
-        skip_removal, self._removal_just_failed = self._removal_just_failed, set()
         for key in sorted(self.SECRET_FIELDS):
             value = self.data.get(key)
             empty = self._is_empty_secret(key, value)
@@ -433,9 +438,8 @@ class Config:
             if key in self._keyring_state and self._keyring_state[key] == wanted:
                 persisted.add(key)
                 continue
-            if empty and key in skip_removal:
-                # clear_secrets() just failed to remove this entry. Asking
-                # again at once would only repeat the OS prompt.
+            if empty and key in self._unremoved_secrets:
+                # Removal already failed in this run; see _unremoved_secrets.
                 persisted.add(key)
                 continue
             if not looked_up:
@@ -552,6 +556,9 @@ class Config:
         keyring = self._keyring()
         if keyring is not None and self._remove_entry(keyring, self._legacy_secret_ref):
             self._legacy_secret_ref = None
+        else:
+            # Leave it for the next start rather than asking on every save.
+            self._legacy_entry_read = False
 
     def _remove_entry(self, keyring, account: str) -> bool:
         """Delete one keyring entry; True when it is gone or was never there."""
@@ -587,11 +594,9 @@ class Config:
         if keyring is None:
             # No store to ask. Entries may exist in one that is not running.
             self._unremoved_secrets.update(pending)
-            self._removal_just_failed = set(pending)
             return False
         for key in pending:
-            if not self._remove_secret(keyring, key):
-                self._removal_just_failed.add(key)
+            self._remove_secret(keyring, key)
         if self._legacy_secret_ref is not None:
             if self._remove_entry(keyring, self._legacy_secret_ref):
                 self._legacy_secret_ref = None
