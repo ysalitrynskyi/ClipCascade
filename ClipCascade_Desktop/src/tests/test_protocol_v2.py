@@ -53,7 +53,10 @@ class ProtocolV2Tests(unittest.TestCase):
         )
         self.assertEqual(env["v"], PROTOCOL_VERSION)
         self.assertEqual(env["senderDeviceId"], "device-1")
-        self.assertEqual(env["counter"], 1)
+        # The first counter of a process is floored at the clock (see
+        # test_protocol_fixes), so only its relation to the store is fixed.
+        self.assertEqual(env["counter"], store["send_counter"])
+        self.assertGreaterEqual(env["counter"], 1)
         payload, ptype = unwrap_inbound(env, cipher_enabled=False, replay_cache=ReplayCache())
         self.assertEqual(payload, "hello")
         self.assertEqual(ptype, "text")

@@ -279,7 +279,7 @@
       {
         "name": "cipher_nonce_16_bytes",
         "expect": "accept",
-        "why": "older desktop builds used 16-byte nonces; decryption stays length-agnostic",
+        "why": "older desktop builds used 16-byte nonces; 12 to 16 bytes stay accepted",
         "envelope": {
           "v": 2,
           "type": "text",
@@ -577,6 +577,162 @@
           "counter": 7,
           "ts": 1780000000000,
           "payload": "{\"nonce\":\"UYsHyvygROWJ3sMQ\",\"ciphertext\":\"8BGQ0fxbKEk3+qU0B7B0NCwFX1hCMMj2v6sEm1G04N+jQgY/HgU5uTVXbmXhypboDBqu3O0gnuLpH55YyNWtj5s=\",\"tag\":\"Bfe2QzhGAOL6dPLLedMEkg==\"}"
+        }
+      },
+      {
+        "name": "cipher_nonce_11_bytes",
+        "expect": "reject",
+        "why": "nonce must decode to 12-16 bytes; this one is a valid 11-byte GCM nonce",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"vD+a6BGuOlpckiE=\",\"ciphertext\":\"K2eiRvE4+mCo57SPmn5kVdtprkNo1cfAcn4LENQ5SFCK3W/OVeAbQbcZipKe2dV0A05M0cax66KMA8YgwBYxGxI8ujiI\",\"tag\":\"r6eiAtZlc5cWC3UzFM/oSg==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_nonce_17_bytes",
+        "expect": "reject",
+        "why": "nonce must decode to 12-16 bytes; this one is a valid 17-byte GCM nonce",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"T9F/C7gciBNWkFcN5MOVpVs=\",\"ciphertext\":\"ujjqWOBWlHpBXbbNQgIL8CfFkPNmRo6mf1nd5C7oHieg2nmLIAbSwaL9LcnS7bbNjtJ+CqqDd+fyIIeFttcs/AWNPETL\",\"tag\":\"LxzGGGrhIOW1xQZBuz3tNw==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_tag_15_bytes",
+        "expect": "reject",
+        "why": "tag must decode to exactly 16 bytes; this one is a genuine 15-byte GCM tag",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"xxYqjve3YSu4YDIO\",\"ciphertext\":\"ZhwpUnTn/x3p3KrBMs/2C/OKuSZzyEC83Ppg98S1dtrk56WXq/pVX1oQDlFPt06PRd1X2EiXWUb0gv/63IwFOp9Mq33R\",\"tag\":\"bgITPAkzLjHP7HzEyOr+\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_tag_17_bytes",
+        "expect": "reject",
+        "why": "tag must decode to exactly 16 bytes; this one is the real tag plus one byte",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"6HOQ4TwUMEcXTpH3\",\"ciphertext\":\"ThzOyceAEfq5azoaxTBXSJTKPHjzZPSPbHFKMRUs800NAhX9T04WyB8jcwOaphL6HiCajc2sgx32X7lmPZbwp2bcRWQ/\",\"tag\":\"LBaqltM5QTPR1s2ZN2zXGwA=\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_tag_missing_padding",
+        "expect": "reject",
+        "why": "base64 length must be a multiple of 4; lenient decoders accept missing padding",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"nsWyLWMJZz1QsXECBFpp+uEVUBtFKkiRVM8lF55f8VSQTX+eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_tag_excess_padding",
+        "expect": "reject",
+        "why": "at most two padding characters",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"nsWyLWMJZz1QsXECBFpp+uEVUBtFKkiRVM8lF55f8VSQTX+eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ======\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_ciphertext_inner_space",
+        "expect": "reject",
+        "why": "whitespace is not base64; lenient decoders skip it",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"nsWy LWMJZz1QsXECBFpp+uEVUBtFKkiRVM8lF55f8VSQTX+eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_nonce_trailing_newline",
+        "expect": "reject",
+        "why": "a trailing newline is not base64 (and must not slip past an end-of-line anchor)",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\\n\",\"ciphertext\":\"nsWyLWMJZz1QsXECBFpp+uEVUBtFKkiRVM8lF55f8VSQTX+eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_ciphertext_dollar",
+        "expect": "reject",
+        "why": "characters outside the alphabet are refused, not skipped",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"nsWy$LWMJZz1QsXECBFpp+uEVUBtFKkiRVM8lF55f8VSQTX+eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_ciphertext_url_safe",
+        "expect": "reject",
+        "why": "the URL-safe alphabet is not accepted",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"nsWyLWMJZz1QsXECBFpp-uEVUBtFKkiRVM8lF55f8VSQTX-eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_ciphertext_empty",
+        "expect": "reject",
+        "why": "empty ciphertext",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"\",\"tag\":\"HJO5brzmL12qWJsdgRuGeQ==\",\"bound\":true}"
+        }
+      },
+      {
+        "name": "cipher_tag_empty",
+        "expect": "reject",
+        "why": "empty tag",
+        "envelope": {
+          "v": 2,
+          "type": "text",
+          "senderDeviceId": "corpus-sender",
+          "counter": 7,
+          "ts": 1780000000000,
+          "payload": "{\"nonce\":\"JUgSkwC1rGHauv31\",\"ciphertext\":\"nsWyLWMJZz1QsXECBFpp+uEVUBtFKkiRVM8lF55f8VSQTX+eu52LFtesy3z23VJv3q1IUwUexBOlQ3o6lh6fapWR9MdY\",\"tag\":\"\",\"bound\":true}"
         }
       },
       {

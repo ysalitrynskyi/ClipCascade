@@ -97,6 +97,12 @@ class TransportManager(ReconnectMixin):
                 selected.is_login_phase = False
                 self.is_auto_reconnecting = False
                 self._reconnect_attempts = 0
+            elif getattr(selected, "permanent_failure", None) and not self.is_login_phase:
+                # The transport has said that trying again cannot help (and
+                # has told the user why). Stop instead of failing the same
+                # way every few seconds; Reconnect in the tray tries again.
+                logging.error("Stopped reconnecting: %s", selected.permanent_failure)
+                self.disconnect()
             return result
         except Exception as error:
             logging.warning("Server discovery/connection failed: %s", error)
