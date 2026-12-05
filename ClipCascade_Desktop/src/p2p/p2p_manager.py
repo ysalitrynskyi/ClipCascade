@@ -90,6 +90,8 @@ class P2PManager(ReconnectMixin, WSInterface):
     MAX_PUBLIC_KEY_LENGTH = 1024
     # Peers joining in a burst are answered with one announce, not one each.
     ANNOUNCE_MIN_INTERVAL_SEC = 5
+    # Directed signaling kept per peer while it waits for that announce.
+    MAX_HELD_SIGNALING = 64
 
     def __init__(self, config: Config, is_login_phase=True):
         install_stun_retry_guard()
@@ -135,6 +137,10 @@ class P2PManager(ReconnectMixin, WSInterface):
         self._announced_peers: set = set()
         self._last_announce_at: Optional[float] = None
         self._announce_timer: Optional[asyncio.TimerHandle] = None
+        # Offers, answers and ICE candidates for peers that have not had this
+        # device's announce yet. They would refuse them as coming from an
+        # unknown device, so they are sent right after the delayed announce.
+        self._held_signaling: dict = {}
         self._trust_store = PeerTrustStore(
             trust_store_path_for_data_file(self.config.file_name)
         )
@@ -415,6 +421,30 @@ class P2PManager(ReconnectMixin, WSInterface):
             "publicKey": identity.public_pem,
             "fingerprint": identity.fingerprint,
         })
+        held, self._held_signaling = self._held_signaling, {}
+        for peer_id, messages in held.items():
+            if peer_id in self._announced_peers:
+                for message in messages:
+                    self.ws_send(message)
+
+    def _hold_until_announced(self, data: dict) -> bool:
+        """
+        Keep directed signaling for a peer that has not had this device's
+        announce yet, while that announce waits for its interval. Sent now,
+        the offer would reach the peer before this device's key and be
+        refused, and the pair would connect only after the 90 s recovery.
+        """
+        peer_id = data.get("toPeerId")
+        if (
+            data.get("type") not in _DIRECTED_SIGNALING
+            or self._announce_timer is None
+            or peer_id in self._announced_peers
+        ):
+            return False
+        held = self._held_signaling.setdefault(peer_id, [])
+        if len(held) < self.MAX_HELD_SIGNALING:
+            held.append(data)
+        return True
 
     def _announce_to_new_peers(self, peer_list) -> None:
         """
@@ -640,6 +670,7 @@ class P2PManager(ReconnectMixin, WSInterface):
         self._pending_peer_list = None
         self._cancel_pending_announce()
         self._announced_peers = set()
+        self._held_signaling = {}
         await self._cleanup_peer_connections(clear_bootstrap_state=False)
 
     def _on_ws_open(self, ws, *args):
@@ -671,6 +702,8 @@ class P2PManager(ReconnectMixin, WSInterface):
     def ws_send(self, data: dict):
         try:
             if self.ws_client is None or not self.is_connected:
+                return
+            if self._hold_until_announced(data):
                 return
 
             # Sign peer-originated signaling (not server-only types).
@@ -760,6 +793,7 @@ class P2PManager(ReconnectMixin, WSInterface):
         self._cancel_dc_heartbeat()
         self._cancel_pending_announce()
         self._announced_peers = set()
+        self._held_signaling = {}
         self.reset_sending_fragment_id()
         self.clipboard_manager.cancel_preparation()
         self.reset_receiving_fragments()

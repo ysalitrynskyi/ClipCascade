@@ -372,6 +372,7 @@ def _signaling_peer(directory, name, peer_id=None):
     manager._announced_peers = set()
     manager._last_announce_at = None
     manager._announce_timer = None
+    manager._held_signaling = {}
     manager._p2p_shutting_down = False
     manager.peers = set()
     manager.my_peer_id = peer_id
@@ -630,6 +631,44 @@ class P2PAnnounceToLateJoinersTests(unittest.TestCase):
         self.order.clear()
         self._peer_list(str(uuid.uuid4()))
         self.assertEqual(self.order, ["DEVICE_ANNOUNCE", "handle_peer_list"])
+
+    def test_offers_to_a_new_peer_wait_for_the_delayed_announce(self):
+        self._assign()                    # announced just now
+        old_peer = str(uuid.uuid4())
+        self.manager._last_announce_at -= 60
+        self._peer_list(old_peer)         # announced to at once
+        new_peer = str(uuid.uuid4())
+        self._peer_list(old_peer, new_peer)
+        self.assertEqual(len(self.manager.loop.timers), 1)
+        self.order.clear()
+        for peer in (new_peer, old_peer):
+            self.manager.ws_send({
+                "type": "OFFER", "fromPeerId": self.me, "toPeerId": peer,
+                "offer": {"type": "offer", "sdp": "v=0"},
+            })
+            self.manager.ws_send({
+                "type": "ICE_CANDIDATE", "fromPeerId": self.me, "toPeerId": peer,
+                "candidate": {"candidate": "", "sdpMid": "0", "sdpMLineIndex": 0},
+            })
+        # The peer that has this device's key gets them at once; the new
+        # one only after the announce that tells it the key.
+        self.assertEqual(self.order, ["OFFER", "ICE_CANDIDATE"])
+        self.manager.loop.timers[0].fire()
+        self.assertEqual(self.order, ["OFFER", "ICE_CANDIDATE",
+                                      "DEVICE_ANNOUNCE", "OFFER", "ICE_CANDIDATE"])
+        self.assertEqual(self.manager._held_signaling, {})
+
+    def test_held_signaling_is_dropped_on_reconnect(self):
+        self._assign()
+        peer = str(uuid.uuid4())
+        self._peer_list(peer)
+        self.manager.ws_send({
+            "type": "OFFER", "fromPeerId": self.me, "toPeerId": peer,
+            "offer": {"type": "offer", "sdp": "v=0"},
+        })
+        self.assertIn(peer, self.manager._held_signaling)
+        asyncio.run(self.manager._prepare_reconnect_bootstrap())
+        self.assertEqual(self.manager._held_signaling, {})
 
     def test_peers_already_announced_to_do_not_trigger_another(self):
         peer = str(uuid.uuid4())

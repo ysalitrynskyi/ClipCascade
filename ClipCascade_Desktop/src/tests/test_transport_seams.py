@@ -358,6 +358,7 @@ def _bare_p2p(config):
     manager._stream_received_bytes = {}
     manager._envelope_lock = Lock()
     manager.data_channels = {}
+    manager._held_signaling = {}
     return manager
 
 
