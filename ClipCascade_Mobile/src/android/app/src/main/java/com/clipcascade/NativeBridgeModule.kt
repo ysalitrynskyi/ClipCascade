@@ -36,15 +36,25 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import android.util.Base64OutputStream
+import android.app.ActivityManager
+import android.graphics.ImageDecoder
+import androidx.annotation.RequiresApi
+import java.nio.ByteBuffer
+import kotlin.math.sqrt
 
 
 class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
     companion object {
         // A decoded bitmap takes four bytes per pixel, so this is about 64 MB.
-        // Larger images are downsampled; a higher cap can exhaust the heap of
+        // Larger images are scaled down; a higher cap can exhaust the heap of
         // a low-memory phone on an image well under the transfer size limit.
         private const val MAX_CLIPBOARD_IMAGE_PIXELS = 16_000_000L
+
+        // Exact scaling to the cap first decodes at up to this size. With the
+        // result that is about 160 MB at once, what one image at the earlier
+        // 40 MP cap took. Low-RAM devices never take this path.
+        private const val MAX_FIRST_PASS_PIXELS = 24_000_000L
 
         // Shared across module reloads: startup cleanup must also protect files
         // owned by another live module in this process, including finished streams.
@@ -572,10 +582,17 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
     }
 
     /**
-     * Decode any supported image, downsampled to the pixel cap.
+     * Decode any supported image, scaled down to the pixel cap.
      * Returns null when the bytes are not an image. The caller recycles the bitmap.
      */
     private fun decodeClipboardImage(imageBytes: ByteArray): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val activityManager =
+                reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val lowRam = activityManager?.isLowRamDevice ?: true
+            return decodeToPixelCap(imageBytes, allowLargerFirstPass = !lowRam)
+        }
+        // Android 8: power-of-two downsampling only.
         // A small compressed image can declare huge dimensions. Read the header
         // first and downsample anything above the pixel cap before allocating.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -590,6 +607,60 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
         // The data might be corrupted or in an unsupported format
         return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
     }
+
+    /**
+     * Android 9 and later: an image above the cap is scaled to the cap itself,
+     * not to the next power of two below it, which kept as little as a quarter
+     * of the allowed pixels (a 24 MP photo arrived as 6 MP).
+     *
+     * Exact scaling decodes at a larger size first and needs both bitmaps at
+     * once, so it is used only while that first pass stays within
+     * MAX_FIRST_PASS_PIXELS. Otherwise, or when memory runs out, the image is
+     * sampled by a whole step, which allocates only the result.
+     */
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeToPixelCap(imageBytes: ByteArray, allowLargerFirstPass: Boolean): Bitmap? {
+        var scaledExactly = false
+        return try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(imageBytes))) { decoder, info, _ ->
+                // The bitmap is read back to encode a PNG, so keep it in ordinary memory.
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width.toLong()
+                val height = info.size.height.toLong()
+                val pixels = width * height
+                if (pixels > MAX_CLIPBOARD_IMAGE_PIXELS) {
+                    val scale = sqrt(MAX_CLIPBOARD_IMAGE_PIXELS.toDouble() / pixels)
+                    val targetWidth = maxOf(1L, (width * scale).toLong())
+                    val targetHeight = maxOf(1L, (height * scale).toLong())
+                    // The decoder first samples by the largest whole step that keeps
+                    // the image at least the target size, then scales the rest.
+                    val step = maxOf(1L, minOf(width / targetWidth, height / targetHeight))
+                    if (allowLargerFirstPass &&
+                        targetWidth * targetHeight <= MAX_CLIPBOARD_IMAGE_PIXELS &&
+                        ceilDiv(width, step) * ceilDiv(height, step) <= MAX_FIRST_PASS_PIXELS
+                    ) {
+                        scaledExactly = true
+                        decoder.setTargetSize(targetWidth.toInt(), targetHeight.toInt())
+                    } else {
+                        // No step below the square root of the ratio can fit.
+                        var sample = maxOf(2L, sqrt(pixels.toDouble() / MAX_CLIPBOARD_IMAGE_PIXELS).toLong())
+                        while (ceilDiv(width, sample) * ceilDiv(height, sample) > MAX_CLIPBOARD_IMAGE_PIXELS) {
+                            sample++
+                        }
+                        decoder.setTargetSampleSize(sample.toInt())
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            // Not an image, or not one this device decodes. An exact scale may
+            // only have lacked memory for its first pass, so sample instead.
+            if (scaledExactly) decodeToPixelCap(imageBytes, allowLargerFirstPass = false) else null
+        } catch (e: OutOfMemoryError) {
+            if (scaledExactly) decodeToPixelCap(imageBytes, allowLargerFirstPass = false) else throw e
+        }
+    }
+
+    private fun ceilDiv(value: Long, divisor: Long): Long = (value + divisor - 1) / divisor
 
     private fun writeAndroidClipboard(clipData: ClipData, contentType: String, promise: Promise) {
         val writeId = java.util.UUID.randomUUID().toString()
