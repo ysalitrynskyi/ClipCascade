@@ -23,7 +23,6 @@ import {
   p2pWireLimit,
   receiveCapabilityMessage,
 } from '../TransferLimits';
-import {assertSafeInboundFileNames, isSafeFileName} from '../FileTransfer';
 import {clearSecrets, getSecret} from '../AsyncStorageManagement';
 
 const UUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -416,30 +415,6 @@ describe('P2P fragment count against the local receive limit', () => {
   test('a count that cannot fit a small limit is refused before buffering', () => {
     expect(allowsP2PFragmentCount(1024, MAX_RECEIVING_FRAGMENTS, FRAGMENT_SIZE)).toBe(false);
     expect(allowsP2PFragmentCount(1024, 2, FRAGMENT_SIZE)).toBe(true);
-  });
-});
-
-describe('inbound file names', () => {
-  test('plain names are accepted', () => {
-    for (const name of ['report.pdf', '.env', 'a..b', 'résumé (1).txt', 'x'.repeat(255)]) {
-      expect(isSafeFileName(name)).toBe(true);
-    }
-  });
-
-  test('paths, dot names, control characters, and long names are refused', () => {
-    for (const name of [
-      '', '.', '..', '../evil', 'a/b', 'a\\b', 'nul\u0000.txt', 'line\nbreak',
-      'del\u007f', 'c1\u0085', 'x'.repeat(256), 7,
-    ]) {
-      expect(isSafeFileName(name)).toBe(false);
-    }
-  });
-
-  test('a file list with one unsafe name is refused as a whole', () => {
-    expect(() => assertSafeInboundFileNames(JSON.stringify({'ok.txt': 'aGk=', '../x': 'aGk='})))
-      .toThrow('unsafe file name');
-    expect(() => assertSafeInboundFileNames('[]')).toThrow('invalid file list');
-    expect(() => assertSafeInboundFileNames(JSON.stringify({'ok.txt': 'aGk='}))).not.toThrow();
   });
 });
 

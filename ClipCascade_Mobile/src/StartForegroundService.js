@@ -19,8 +19,8 @@ import {checkForUpdates} from './UpdateChecker';
 import {downloadDirectoryLabel} from './DownloadDirectory';
 import {webSocketErrorMessage, webSocketCloseMessage} from './WebSocketStatus';
 import {isClipboardSyncEnabled} from './DevicePreferences';
-import {readClipboardBytes, fileUris, encodeFiles, deliverPendingShare,
-  assertSafeInboundFileNames} from './FileTransfer';
+import {readClipboardBytes, fileUris, encodeFiles, deliverPendingShare} from './FileTransfer';
+import {assertInboundFileBatch, planReceivedFileNames} from './ReceivedFiles';
 import {acquireServiceRun, serviceRun} from './ServiceLifecycle';
 import {deactivateStompClient} from './StompShutdown';
 import {StompSocket} from './StompSocket';
@@ -697,10 +697,12 @@ module.exports = async (inputData = null) => {
                     );
                   }
 
+                  // A file list is checked for shape and file count first.
+                  // Names are made safe when the files are saved.
+                  if (type_ === 'files') assertInboundFileBatch(cb);
                   // Measured from the encoded payload: oversized content is
                   // rejected before hashing decodes it.
                   if (!(await validateClipboardSize(cb, type_, 'Inbound'))) return;
-                  if (type_ === 'files') assertSafeInboundFileNames(cb);
 
                   // hash clipboard content
                   const hcb = await hashCB(cb, type_);
@@ -1626,13 +1628,15 @@ module.exports = async (inputData = null) => {
               const type_ = unwrapped.type;
 
               checkClipboardJob(generation);
+              // A file list is checked for shape and file count first.
+              // Names are made safe when the files are saved.
+              if (type_ === 'files') assertInboundFileBatch(cb);
               // Measured from the encoded payload: oversized content is
               // rejected before hashing decodes it.
               if (!(await validateClipboardSize(cb, type_, 'Inbound'))) {
                 if (!Object.keys(receivingFragments).length) receivingFragmentStats = null;
                 return;
               }
-              if (type_ === 'files') assertSafeInboundFileNames(cb);
 
               // hash clipboard content
               const hcb = await hashCB(cb, type_);
@@ -2175,11 +2179,11 @@ module.exports = async (inputData = null) => {
             }
 
             await processPendingShares();
+            await deliverPendingCapture();
 
             // The shared checker gates requests to once a day and deduplicates
             // concurrent screen/service checks. Never delay clipboard polling.
             checkForUpdates();
-            await deliverPendingCapture();
 
             if (isP2PStatusMsgChanged) {
               isP2PStatusMsgChanged = false;
@@ -2236,10 +2240,18 @@ module.exports = async (inputData = null) => {
                   throw new Error('Files are no longer available. Share them again to retry.');
                 }
                 await reportDownload(`Saving 0 of ${total} ${total === 1 ? 'file' : 'files'}…`, true);
-                for (const [name, content] of entries) {
-                  await NativeBridgeModule.saveBase64Files(
+                // Every name is made safe and unique before the first file
+                // is written, so a bad name cannot stop a batch half-way.
+                // The folder is listed once for the whole batch.
+                const names = planReceivedFileNames(
+                  entries.map(([name]) => name),
+                  await NativeBridgeModule.listDirectoryFileNames(dirPath),
+                );
+                for (const [index, [, content]] of entries.entries()) {
+                  await NativeBridgeModule.saveReceivedFile(
                     dirPath,
-                    JSON.stringify({[name]: typeof content === 'string' ? content : binary.toBase64(content)}),
+                    names[index],
+                    typeof content === 'string' ? content : binary.toBase64(content),
                   );
                   saved += 1;
                   await reportDownload(`Saving ${saved} of ${total} ${total === 1 ? 'file' : 'files'}…`, true);

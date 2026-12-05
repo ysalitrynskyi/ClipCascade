@@ -29,8 +29,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -784,71 +782,72 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
+    // The tree URI of a picked folder, or a document inside one, as DocumentFile resolves it.
+    private fun directoryDocumentId(treeUri: Uri): String =
+        if (DocumentsContract.isDocumentUri(reactApplicationContext, treeUri)) {
+            DocumentsContract.getDocumentId(treeUri)
+        } else {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        }
+
+    /**
+     * Names of everything in a download folder, from one provider query.
+     *
+     * JavaScript calls this once per batch to choose names that do not collide.
+     * Looking each candidate up with DocumentFile.findFile lists the whole
+     * folder every time, which made saving many files quadratic.
+     */
     @ReactMethod
-    fun saveBase64Files(contentUri: String, content: String, promise: Promise) {
+    fun listDirectoryFileNames(contentUri: String, promise: Promise) {
         try {
-            val trimmedUri = contentUri.trim()
-            val uri = Uri.parse(trimmedUri)
-
-            // Deserialize JSON into a Map
-            val fileMap = Json.decodeFromString<Map<String, String>>(content)
-
-            // Turn the Uri into a DocumentFile directory (from SAF)
-            val docFile = DocumentFile.fromTreeUri(reactApplicationContext, uri)
-                ?: throw IllegalArgumentException("Invalid directory URI: $uri")
-
-            for ((fileName, base64Data) in fileMap) {
-                require(AttachmentPolicy.isSafeFileName(fileName)) { "Unsafe file name" }
-                // Decode the Base64 string to raw bytes
-                val decodedBytes = Base64.decode(base64Data, Base64.DEFAULT)
-
-                // Get a unique filename so it doesn't collide with existing files.
-                val uniqueName = getUniqueName(docFile, fileName)
-
-                // Create a file in the chosen directory.
-                val newFile = docFile.createFile(
-                    "application/octet-stream", // or use a MIME type suitable for your file type
-                    uniqueName
-                ) ?: throw IOException("Failed to create file: $uniqueName")
-
-                // Write the decoded bytes to the newly created file
-                reactApplicationContext.contentResolver.openOutputStream(newFile.uri).use { outputStream ->
-                    if (outputStream == null) {
-                        throw IOException("Failed to open output stream for: $uniqueName")
-                    }
-                    outputStream.write(decodedBytes)
-                    outputStream.flush()
-                }
+            val treeUri = Uri.parse(contentUri.trim())
+            require(treeUri.scheme == "content" && DocumentsContract.isTreeUri(treeUri)) {
+                "Invalid download folder URI"
             }
-
-            promise.resolve("Files saved successfully.")
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, directoryDocumentId(treeUri)
+            )
+            val names = com.facebook.react.bridge.Arguments.createArray()
+            reactApplicationContext.contentResolver.query(
+                children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (!cursor.isNull(0)) names.pushString(cursor.getString(0))
+                }
+            } ?: throw IOException("The download folder could not be read")
+            promise.resolve(names)
         } catch (e: Exception) {
-            promise.reject("ERROR", "Failed to save files: ${e.message}")
+            promise.reject("ERROR", "Failed to list the download folder: ${e.message}")
         }
     }
 
-    /**
-    * Generates a unique file name by inserting (1), (2), etc. before the extension if
-    * a file with the same name already exists in the directory.
-    */
-    private fun getUniqueName(dir: DocumentFile, originalName: String): String {
-        // Separate the filename from its extension
-        val extensionIndex = originalName.lastIndexOf('.')
-        val nameWithoutExt = if (extensionIndex > 0) originalName.substring(0, extensionIndex) else originalName
-        val extension = if (extensionIndex > 0) originalName.substring(extensionIndex) else ""
-
-        // Start with the original name
-        var candidate = originalName
-        var counter = 1
-
-        // Check if a file with this candidate name already exists
-        while (dir.findFile(candidate) != null) {
-            // If yes, generate a new candidate by appending (x) before the extension
-            candidate = "$nameWithoutExt($counter)$extension"
-            counter++
+    /** Save one received file under a name JavaScript has already made safe and unique. */
+    @ReactMethod
+    fun saveReceivedFile(contentUri: String, fileName: String, base64Data: String, promise: Promise) {
+        try {
+            // Checked again here: this is where the name reaches the file system.
+            require(AttachmentPolicy.isSafeFileName(fileName)) { "Unsafe file name" }
+            val uri = Uri.parse(contentUri.trim())
+            val docFile = DocumentFile.fromTreeUri(reactApplicationContext, uri)
+                ?: throw IllegalArgumentException("Invalid directory URI: $uri")
+            val decodedBytes = Base64.decode(base64Data, Base64.DEFAULT)
+            // If the name was taken since the folder was listed, the provider
+            // picks another one; it never overwrites an existing document.
+            val newFile = docFile.createFile("application/octet-stream", fileName)
+                ?: throw IOException("Failed to create file: $fileName")
+            reactApplicationContext.contentResolver.openOutputStream(newFile.uri).use { outputStream ->
+                if (outputStream == null) {
+                    throw IOException("Failed to open output stream for: $fileName")
+                }
+                outputStream.write(decodedBytes)
+                outputStream.flush()
+            }
+            promise.resolve("File saved successfully.")
+        } catch (e: Exception) {
+            promise.reject("ERROR", "Failed to save files: ${e.message}")
+        } catch (e: OutOfMemoryError) {
+            promise.reject("ERROR", "Failed to save files: not enough memory for this file")
         }
-
-        return candidate
     }
 
 
