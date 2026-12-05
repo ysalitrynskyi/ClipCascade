@@ -479,7 +479,8 @@ public class ClipCascadeProperties {
 
     private String databaseFileDescription() {
         java.io.File file = h2DatabaseFile();
-        return file == null ? "the configured CC_SERVER_DB_URL" : file.getAbsolutePath();
+        return file == null ? "the configured CC_SERVER_DB_URL"
+                : file.toPath().toAbsolutePath().normalize().toString();
     }
 
     /**

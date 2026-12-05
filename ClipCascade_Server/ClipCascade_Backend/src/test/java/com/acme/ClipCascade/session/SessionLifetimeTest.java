@@ -8,6 +8,8 @@ import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.boot.convert.ApplicationConversionService;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.mock.web.MockHttpSession;
 
 import com.acme.clipcascade.config.SessionLifetime;
@@ -69,5 +71,32 @@ class SessionLifetimeTest {
                     () -> lifetime(Duration.ofMinutes(1440), anonymous));
             assertTrue(error.getMessage().contains("CC_ANONYMOUS_SESSION_TIMEOUT"));
         }
+    }
+
+    // The conversion service a running application converts setting values with.
+    private static ApplicationContextRunner application() {
+        return new ApplicationContextRunner()
+                .withInitializer(context -> context.getBeanFactory()
+                        .setConversionService(ApplicationConversionService.getSharedInstance()))
+                .withUserConfiguration(SessionLifetime.class);
+    }
+
+    @Test
+    void aBareNumberIsReadAsSecondsLikeTheMainSessionTimeout() {
+        application()
+                .withBean(ServerProperties.class)
+                .withPropertyValues("app.session.anonymous-timeout=90")
+                .run(context -> assertEquals(90, context.getBean(SessionLifetime.class).anonymousSeconds()));
+    }
+
+    @Test
+    void theDefaultIsThirtyMinutes() {
+        application()
+                .withBean(ServerProperties.class, () -> {
+                    ServerProperties server = new ServerProperties();
+                    server.getServlet().getSession().setTimeout(Duration.ofDays(365));
+                    return server;
+                })
+                .run(context -> assertEquals(30 * 60, context.getBean(SessionLifetime.class).anonymousSeconds()));
     }
 }
