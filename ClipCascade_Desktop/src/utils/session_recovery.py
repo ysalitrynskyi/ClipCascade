@@ -8,6 +8,11 @@ import time
 RELOGIN_DELAYS = (5, 15, 60, 300)
 # A recovery this long after the previous one starts the schedule again.
 _QUIET_PERIOD = 600
+# The server answers a temporary lockout (its brute-force protection locks an
+# account or an address for one to a few minutes) exactly like a wrong
+# password. A refused automatic sign-in is tried once more after this long
+# before the saved login is given up.
+REFUSED_RETRY_DELAY = 120
 
 RECOVERED = "recovered"
 WAITING = "waiting"
@@ -46,6 +51,7 @@ class SessionRecovery:
         self._attempts = 0
         self._last_attempt = None
         self._next_attempt = 0.0
+        self._refused = False
 
     def has_saved_login(self):
         data = self.config.data
@@ -63,6 +69,7 @@ class SessionRecovery:
         self._notified = False
         self._attempts = 0
         self._next_attempt = 0.0
+        self._refused = False
 
     def recover(self, interactive=False):
         """
@@ -92,9 +99,17 @@ class SessionRecovery:
             if not self.config.save():
                 logging.warning("The renewed session could not be saved")
             self.signed_out = False
+            self._refused = False
             return RECOVERED
         if getattr(self.request_manager, "login_rejected", False):
-            return self._sign_out(SIGNED_OUT_REFUSED, interactive)
+            if interactive or self._refused:
+                return self._sign_out(SIGNED_OUT_REFUSED, interactive)
+            self._refused = True
+            self._next_attempt = max(self._next_attempt, now + REFUSED_RETRY_DELAY)
+            logging.warning(
+                "The server refused the saved login. It may only be locked for a "
+                "while; trying once more in %s seconds.", REFUSED_RETRY_DELAY,
+            )
         return FAILED
 
     def _sign_out(self, message, interactive):

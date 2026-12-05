@@ -9,12 +9,19 @@ import {authenticateSession, parseLoginCsrfToken} from './LoginSession';
 // The first attempt is made at once.
 export const RELOGIN_BACKOFF_MS = [5000, 15000, 60000];
 export const RELOGIN_STEADY_MS = 5 * 60 * 1000;
+// The server answers a temporary lockout (its brute-force protection locks an
+// account or an address for one to a few minutes) exactly like a wrong
+// password. A refused sign-in is tried once more after this long before the
+// saved login is given up.
+export const REFUSED_RETRY_MS = 2 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10000;
 
 export const SIGNED_OUT_NOTICE =
   'Signed out: the server no longer accepts this session. Open ClipCascade and log in again.';
 export const BAD_CREDENTIALS_NOTICE =
   'Signed out: the server refused the saved username or password. Open ClipCascade and log in again.';
+export const REFUSED_ONCE_MESSAGE =
+  'the server refused the saved login (it may only be locked for a while)';
 
 /** Delay before login attempt number `attempt` (0 = the first). */
 export function reloginDelay(attempt) {
@@ -47,7 +54,7 @@ const boundedFetch = (fetchRequest, signal) => async (url, options) => {
  * The password is only kept when the user chose to save it and encryption is
  * off; in every other case there is nothing to log in with.
  *
- * @returns {Promise<{outcome: 'recovered'|'retry'|'signedOut', message?: string}>}
+ * @returns {Promise<{outcome: 'recovered'|'retry'|'refused'|'signedOut', message?: string}>}
  */
 export async function loginWithSavedCredentials({
   serverUrl,
@@ -79,7 +86,7 @@ export async function loginWithSavedCredentials({
     return {outcome: 'retry', message: error?.message || String(error)};
   }
   if (authentication.badCredentials) {
-    return {outcome: 'signedOut', message: BAD_CREDENTIALS_NOTICE};
+    return {outcome: 'refused', message: BAD_CREDENTIALS_NOTICE};
   }
   if (!authentication.ok) {
     return {outcome: 'retry', message: authentication.message};
@@ -107,25 +114,39 @@ export async function loginWithSavedCredentials({
  *
  * `attempt()` waits as long as the backoff asks, then tries once. `reset()`
  * is called when the server answers an authenticated request again, so the
- * next expiry starts from an immediate attempt.
+ * next expiry starts from an immediate attempt. A refused login is tried
+ * once more, REFUSED_RETRY_MS later, before it signs the device out.
  */
 export function createSessionRecovery({login, wait}) {
   let attempts = 0;
+  let refused = false;
   return {
     reset() {
       attempts = 0;
+      refused = false;
     },
     // True while earlier attempts of this expiry have not succeeded.
     failed() {
       return attempts > 0;
     },
     async attempt() {
-      const delay = reloginDelay(attempts);
+      const delay = Math.max(
+        reloginDelay(attempts),
+        refused ? REFUSED_RETRY_MS : 0,
+      );
       attempts += 1;
       if (delay > 0) {
         await wait(delay);
       }
-      return login();
+      const result = await login();
+      if (result.outcome !== 'refused') {
+        return result;
+      }
+      if (refused) {
+        return {outcome: 'signedOut', message: result.message};
+      }
+      refused = true;
+      return {outcome: 'retry', message: REFUSED_ONCE_MESSAGE};
     },
   };
 }

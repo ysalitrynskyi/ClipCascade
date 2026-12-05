@@ -15,6 +15,8 @@ import {discoverServer} from '../ServerDiscovery';
 import {authenticateSession, parseLoginCsrfToken} from '../LoginSession';
 import {
   BAD_CREDENTIALS_NOTICE,
+  REFUSED_ONCE_MESSAGE,
+  REFUSED_RETRY_MS,
   SIGNED_OUT_NOTICE,
   createSessionRecovery,
   loginWithSavedCredentials,
@@ -240,10 +242,10 @@ describe('logging in again with saved credentials', () => {
     expect(server.fetch).not.toHaveBeenCalled();
   });
 
-  test('a refused password signs out instead of retrying', async () => {
+  test('a refused password is reported as refused, not retried at once', async () => {
     const server = fakeServer({password: 'changed'});
     await expect(attempt(server, SAVED)).resolves.toEqual({
-      outcome: 'signedOut',
+      outcome: 'refused',
       message: BAD_CREDENTIALS_NOTICE,
     });
     expect(server.logins).toBe(1);
@@ -283,6 +285,38 @@ describe('backoff', () => {
     expect(recovery.failed()).toBe(false);
     await recovery.attempt();
     expect(waits).toHaveLength(5);
+  });
+});
+
+describe('a refused login', () => {
+  const refused = {outcome: 'refused', message: BAD_CREDENTIALS_NOTICE};
+
+  test('is tried once more two minutes later, then signs out', async () => {
+    const waits = [];
+    const login = jest.fn(async () => refused);
+    const recovery = createSessionRecovery({login, wait: async delay => waits.push(delay)});
+    // A lockout looks the same as a wrong password: not given up yet.
+    await expect(recovery.attempt()).resolves.toEqual({
+      outcome: 'retry',
+      message: REFUSED_ONCE_MESSAGE,
+    });
+    await expect(recovery.attempt()).resolves.toEqual({
+      outcome: 'signedOut',
+      message: BAD_CREDENTIALS_NOTICE,
+    });
+    expect(waits).toEqual([REFUSED_RETRY_MS]);
+    expect(REFUSED_RETRY_MS).toBe(120000);
+  });
+
+  test('that then succeeds is forgotten', async () => {
+    const outcomes = [refused, {outcome: 'recovered'}, refused];
+    const login = jest.fn(async () => outcomes.shift());
+    const recovery = createSessionRecovery({login, wait: async () => {}});
+    await recovery.attempt();
+    await expect(recovery.attempt()).resolves.toEqual({outcome: 'recovered'});
+    recovery.reset();
+    // A later refusal gets its one more try again.
+    await expect(recovery.attempt()).resolves.toMatchObject({outcome: 'retry'});
   });
 });
 
@@ -431,11 +465,26 @@ describe('sync service with a dead session', () => {
     await service;
   });
 
-  test('a refused saved password stops sync and says so once', async () => {
+  test('a refused saved password is tried once more, then stops sync and says so once', async () => {
     const server = fakeServer({password: 'changed'});
     global.fetch = server.fetch;
-    await startService({save_password: 'true', password: 'secret'});
-    expect(server.logins).toBe(1);
+    // The two-minute wait before the second try is cut short here.
+    const realSetTimeout = global.setTimeout;
+    const longWaits = [];
+    global.setTimeout = (callback, delay, ...rest) => {
+      if (delay >= 60000) {
+        longWaits.push(delay);
+        delay = 1;
+      }
+      return realSetTimeout(callback, delay, ...rest);
+    };
+    try {
+      await startService({save_password: 'true', password: 'secret'});
+    } finally {
+      global.setTimeout = realSetTimeout;
+    }
+    expect(longWaits).toEqual([REFUSED_RETRY_MS]);
+    expect(server.logins).toBe(2);
     expect(flags.session_expired).toBe(BAD_CREDENTIALS_NOTICE);
     expect(flags.wsStatusMessage).toBe('❌ ' + BAD_CREDENTIALS_NOTICE);
     expect(signedOutNotifications()).toHaveLength(1);

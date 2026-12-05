@@ -187,14 +187,26 @@ class RunningClientTests(unittest.TestCase):
                 self.assertEqual(manager.connect(), (True, "connected"))
             self.assertEqual(self.server.logins, 1, status)
 
-    def test_refused_saved_login_stops_with_one_notice(self):
+    def test_refused_saved_login_is_tried_once_more_then_stops_with_one_notice(self):
         manager = self._client(password="changed-on-the-server")
         self.server.restart()
         self.stomp.is_connected = False
         with self.assertLogs(level="WARNING"):
             ok, _ = manager.connect()
+        # A lockout looks the same as a wrong password: not given up yet.
         self.assertFalse(ok)
         self.assertEqual(self.server.logins, 1)
+        self.assertFalse(manager.signed_out)
+        self.assertEqual(self.notices, [])
+        self.assertGreaterEqual(manager.session.delay(), session_recovery.REFUSED_RETRY_DELAY)
+        self.clock.now += session_recovery.REFUSED_RETRY_DELAY - 1
+        manager.connect()
+        self.assertEqual(self.server.logins, 1)
+        self.clock.now += 1
+        with self.assertLogs(level="WARNING"):
+            ok, _ = manager.connect()
+        self.assertFalse(ok)
+        self.assertEqual(self.server.logins, 2)
         self.assertTrue(manager.signed_out)
         self.assertTrue(manager.disconnected)
         self.assertEqual(self.stomp.disconnects, 1)
@@ -206,8 +218,28 @@ class RunningClientTests(unittest.TestCase):
         # Nothing retries behind the user's back, and nothing is said twice.
         manager._start_reconnect()
         self.assertIsNone(manager._retry_thread)
-        self.assertEqual(self.server.logins, 1)
+        self.assertEqual(self.server.logins, 2)
         self.assertEqual(len(self.notices), 1)
+
+    def test_a_lockout_that_has_ended_is_recovered_from(self):
+        manager = self._client(password="right")
+        self.server.restart()
+        self.server.password = "locked"  # refused while the lockout lasts
+        with self.assertLogs(level="WARNING"):
+            self.assertFalse(manager.connect()[0])
+        self.server.password = "right"
+        self.clock.now += session_recovery.REFUSED_RETRY_DELAY
+        with self.assertLogs(level="INFO"):
+            self.assertEqual(manager.connect(), (True, "connected"))
+        self.assertEqual(self.server.logins, 2)
+        self.assertEqual(self.notices, [])
+        # A later refusal is again given one more try.
+        self.server.restart()
+        self.server.password = "locked"
+        self.clock.now += 3600
+        with self.assertLogs(level="WARNING"):
+            self.assertFalse(manager.connect()[0])
+        self.assertFalse(manager.signed_out)
 
     def test_no_saved_login_stops_with_one_notice_and_no_loop(self):
         manager = self._client(password="")
@@ -502,14 +534,22 @@ class RealHttpTests(unittest.TestCase):
         self.assertEqual(self.notices, [])
 
     def test_wrong_saved_password_stops_with_one_notice(self):
+        clock = Clock()
+        self.manager.session._clock = clock
         self.config.data["password"] = "old-hash"
         self._restart_server()
         with self.assertLogs(level="WARNING"):
             self.assertFalse(self.manager.connect()[0])
+            self.assertEqual(self.notices, [])
+            clock.now += session_recovery.REFUSED_RETRY_DELAY
+            self.assertFalse(self.manager.connect()[0])
             self.manager._start_reconnect()
         self.assertEqual(self.notices, [session_recovery.SIGNED_OUT_REFUSED])
         self.assertTrue(self.manager.disconnected)
-        self.assertEqual([r for r in self.state["requests"] if r[0] == "POST"], [("POST", "/login")])
+        self.assertEqual(
+            [r for r in self.state["requests"] if r[0] == "POST"],
+            [("POST", "/login"), ("POST", "/login")],
+        )
 
     def test_no_saved_password_stops_with_one_notice_and_one_request(self):
         self._restart_server()
