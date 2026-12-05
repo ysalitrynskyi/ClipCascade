@@ -93,5 +93,70 @@ class ReplayCacheEvictionTests(unittest.TestCase):
         self.assertFalse(cache.accept("dev", floor + 2))
 
 
+class SendCounterFloorTests(unittest.TestCase):
+    def setUp(self):
+        saved = set(protocol_v2._floored_device_ids)
+        protocol_v2._floored_device_ids.clear()
+        self.addCleanup(protocol_v2._floored_device_ids.update, saved)
+
+    def test_first_counter_is_above_the_clock_floor_then_dense(self):
+        store = {"device_id": "dev-floor", "send_counter": 0}
+        with patch("time.time", return_value=1_780_000_000.0):
+            first = next_counter(store)
+        self.assertEqual(first, 1_780_000_000_000 * 1000 + 1)
+        # Later counters do not follow the clock, even when it jumps.
+        with patch("time.time", return_value=1_790_000_000.0):
+            self.assertEqual(next_counter(store), first + 1)
+            self.assertEqual(next_counter(store), first + 2)
+        self.assertEqual(store["send_counter"], first + 2)
+        self.assertLess(first, MAX_COUNTER)
+
+    def test_lost_data_file_does_not_reuse_counters(self):
+        # A device ran, then its DATA file was lost or restored from backup
+        # and the process restarted with the same device id.
+        with patch("time.time", return_value=1_780_000_000.0):
+            before = [next_counter({"device_id": "dev", "send_counter": 0}) for _ in range(1)]
+            store = {"device_id": "dev", "send_counter": before[-1]}
+            for _ in range(500):
+                next_counter(store)
+        highest_seen_by_peers = store["send_counter"]
+        protocol_v2._floored_device_ids.clear()  # new process
+        restored = {"device_id": "dev", "send_counter": 3}
+        with patch("time.time", return_value=1_780_000_060.0):
+            self.assertGreater(next_counter(restored), highest_seen_by_peers)
+
+    def test_stored_counter_ahead_of_the_clock_wins(self):
+        ahead = 1_780_000_000_000 * 1000 + 10 ** 9
+        store = {"device_id": "dev", "send_counter": ahead}
+        with patch("time.time", return_value=1_780_000_000.0):
+            self.assertEqual(next_counter(store), ahead + 1)
+
+    def test_floor_applies_again_for_another_device_id(self):
+        with patch("time.time", return_value=1_780_000_000.0):
+            next_counter({"device_id": "dev-1", "send_counter": 0})
+            # In P2P mode the device id is realigned with the signing
+            # identity; the counter stored under the old id means nothing.
+            second = next_counter({"device_id": "dev-2", "send_counter": 7})
+        self.assertEqual(second, 1_780_000_000_000 * 1000 + 1)
+
+    def test_unreadable_stored_counter_is_treated_as_missing(self):
+        store = {"device_id": "dev", "send_counter": "not a number"}
+        with patch("time.time", return_value=1_780_000_000.0):
+            self.assertEqual(next_counter(store), 1_780_000_000_000 * 1000 + 1)
+
+    def test_floored_counters_survive_a_receivers_replay_window(self):
+        sender = {"device_id": "dev", "send_counter": 0}
+        cache = ReplayCache()
+        envelopes = [
+            wrap_outbound(payload=str(i), payload_type="text", config_data=sender)
+            for i in range(5)
+        ]
+        # Delivered out of order, every one is still accepted exactly once.
+        for index in (1, 0, 4, 2, 3):
+            unwrap_inbound(envelopes[index], replay_cache=cache)
+        with self.assertRaises(ValueError):
+            unwrap_inbound(envelopes[0], replay_cache=cache)
+
+
 if __name__ == "__main__":
     unittest.main()

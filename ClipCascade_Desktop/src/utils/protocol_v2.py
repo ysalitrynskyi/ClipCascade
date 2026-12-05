@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import heapq
 import json
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -116,10 +117,36 @@ def ensure_device_id(config_data: dict) -> str:
     return device_id
 
 
+_counter_lock = threading.Lock()
+# Device ids whose counter has been floored in this process.
+_floored_device_ids: set = set()
+
+
 def next_counter(config_data: dict) -> int:
-    counter = int(config_data.get("send_counter") or 0) + 1
-    config_data["send_counter"] = counter
-    return counter
+    """
+    Issue the next send counter for this device.
+
+    The first counter of a process starts above max(stored counter, unix
+    milliseconds x 1000); after that counters are dense (+1 each). The floor
+    covers a DATA file that was lost or restored from a backup: without it the
+    device would reuse counters its peers have already seen, and they would
+    drop everything it sends until they restart. Counters are not taken from
+    the clock every time, because receivers keep a 2048-counter window and
+    clock-spaced counters would make any reordered message look stale.
+    Unix milliseconds x 1000 stays below MAX_COUNTER until about the year 2255.
+    """
+    with _counter_lock:
+        try:
+            stored = int(config_data.get("send_counter") or 0)
+        except (TypeError, ValueError):
+            stored = 0
+        device_id = config_data.get("device_id") or ""
+        if device_id not in _floored_device_ids:
+            _floored_device_ids.add(device_id)
+            stored = max(stored, int(time.time() * 1000) * 1000)
+        counter = stored + 1
+        config_data["send_counter"] = counter
+        return counter
 
 
 def wrap_outbound(
