@@ -25,9 +25,10 @@ mobile app settings stay on each device.
    `QjuGlhE3uwylBBANMkX1 o2MdEoFgbU5XkFvTftky`
    The server accepts that value only for an existing upstream database like yours and refuses
    it for a new one: it shipped in upstream's `application.properties`, so it is public. Rotate
-   it once the migration is verified.
-   TODO(coordinator): no tested procedure for rotating the H2 file and user passwords is
-   documented yet.
+   it once the migration is verified. Rotating needs H2's offline tools while the server is
+   stopped, and there is no tested procedure for it yet (listed as open in
+   [`HARDENING_NEXT_STEPS.md`](../HARDENING_NEXT_STEPS.md)). Until then the value only protects
+   the database file at rest, so keep the volume and its backups private.
 2. **`CC_ALLOWED_ORIGINS=*` now refuses to start.** Use exact origins, e.g.
    `http://100.64.0.1:8080` (your Tailscale IP; `tailscale ip -4`). A wildcard
    let any website open an authenticated WebSocket with your session cookie and

@@ -31,6 +31,9 @@ v3.5.1.
   are refused, and so is upstream's public default for a new database; that default is still
   accepted for an existing upstream database being migrated.
 - The container healthcheck follows `CC_PORT`.
+- Spring Boot 3.5.16, with newer Tomcat, Netty, Jackson and PostgreSQL driver versions for
+  advisories the image scan reports. The base image is pinned by digest, and Dependabot moves
+  the digest weekly.
 
 **Clients**
 
@@ -54,9 +57,15 @@ v3.5.1.
   be strict base64 of the right length before anything decodes them: a crafted frame could make
   the mobile app allocate hundreds of MB, and would crash an iOS build.
 - Desktop: P2P signed signaling works with this fork's server. It never did, because the server
-  adds a field to every relayed announce that the signature did not cover.
-  TODO(coordinator): confirm whether a device that joins second still misses the first one's
-  announce until one side reconnects; if so, list it under Still open.
+  adds a field to every relayed announce that the signature did not cover. A device that joins
+  second now also gets the first one's announce, without a reconnect. Checked with two desktops
+  through a real server: both trusted each other and every item arrived. Desktops from
+  v3.5.1-hardened.1 or earlier still sign the old way, so in P2P mode every desktop needs this
+  release.
+- Desktop: P2P data channels open again. pyOpenSSL 26.5 (2 December 2026) passes on an error
+  that the pinned aiortc releases expect to be swallowed, so the DTLS handshake never finished
+  although ICE succeeded; v3.5.1-hardened.1's desktop builds already contain it. The
+  requirement files keep pyOpenSSL below 26.5 until aiortc is raised to 1.17 or later.
 - Desktop: the `allow_legacy_v1` opt-in (off by default) now also covers relayed (P2S) messages.
 - Desktop: secrets are kept only in the platform keyring backend, plaintext keyring backends are
   refused, and keyring entries from upstream 3.5.x are migrated on first start.
@@ -93,6 +102,9 @@ v3.5.1.
   Separate derivations for the login and the key are planned for the next release.
 - In P2S mode, a DATA file copied to a second desktop gives both desktops one device id, and
   each drops the other's messages as its own.
+- There is no tested procedure for rotating the H2 database's file and user passwords, so a
+  server migrated from upstream keeps upstream's public default until one exists
+  ([`docs/MIGRATE_EXISTING_DOCKER.md`](docs/MIGRATE_EXISTING_DOCKER.md)).
 - TODO(coordinator): list the checks that need a real device and were not run.
 
 ## v3.5.1-hardened.1: upstream 3.5.1 merge (2026-12-04)
@@ -170,8 +182,10 @@ mobile.
 restarts; inbound sharing has no per-type toggles; received files get no
 quarantine or Mark-of-the-Web; mobile has dead code and unused provider paths; a
 refused CONNECT gets no ERROR frame; a revoked session is not re-checked after
-the transaction that revoked it commits (TODO(coordinator): confirm whether
-closing sockets when their session ends covers this); the desktop trust file
+the transaction that revoked it commits (closing sockets when their session
+ends does not cover this: a login that completes with the old password between
+the revocation and the commit keeps a valid session, and its socket); the
+desktop trust file
 keeps 64 devices and drops the oldest, so a peer in the same account can push
 trusted devices back to first-use trust by announcing many new ones; login no
 longer follows an `http://` to `https://` redirect, so the server URL must be

@@ -85,6 +85,7 @@ Both clients apply the same rules (desktop `core/config.py`, mobile `networkPoli
   - desktop only: IPv6 `::1` and `fc00::/7`, which includes Tailscale's `fd7a:115c:a1e0::/48`. Mobile does not accept IPv6 server addresses.
 - Everything else needs `https://`, explicitly including link-local `169.254.0.0/16` (cloud metadata services live there), `0.0.0.0/8`, `198.18.0.0/15`, `240.0.0.0/4`, multicast, IPv6 link-local, IPv4-mapped, IPv4-compatible and translated IPv6 forms (6to4, Teredo, NAT64), documentation ranges, public addresses and every other DNS name.
 - The check reads the address as typed; it does not resolve DNS. A name ending in `.ts.net` or `.localhost` that resolves somewhere else is still sent cleartext.
+- A `*.ts.net` name is private only while the machine is reached over the tailnet. With Tailscale Funnel on, the same name is published on the internet; Funnel itself serves only HTTPS, but use `https://` in the clients for such a host anyway.
 - Desktop keeps its two environment overrides: `CLIPCASCADE_ALLOW_PRIVATE_HTTP=false` limits HTTP to loopback, and `CLIPCASCADE_ALLOW_INSECURE_HTTP=true` allows HTTP to any host (not recommended).
 
 ## Android capture
