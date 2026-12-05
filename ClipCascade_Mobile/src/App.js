@@ -36,7 +36,6 @@ import {
 } from '@react-native-documents/picker';
 
 import { sha3_512 } from 'js-sha3';
-import { DOMParser } from 'react-native-html-parser';
 
 import {
   setDataInAsyncStorage,
@@ -50,7 +49,7 @@ import {GITHUB_URL, HELP_URL, openDonateLink} from './ProjectLinks';
 import {stopServiceRun} from './ServiceLifecycle';
 import {serviceStatus} from './ServiceStatus';
 import {LIMIT_UNITS, NO_LOCAL_LIMIT, formatClipboardLimit, parseClipboardLimit} from './ClipboardLimit';
-import {authenticateSession} from './LoginSession';
+import {authenticateSession, parseLoginCsrfToken} from './LoginSession';
 import {APP_VERSION} from './AppVersion';
 import {
   getDownloadDirectory,
@@ -689,16 +688,7 @@ export default function App() {
         serverUrl: data_s.server_url,
         username: data_s.username,
         password: password_s,
-        parseCsrfToken: html => {
-          const doc = new DOMParser().parseFromString(html, 'text/html');
-          const inputs = doc.getElementsByTagName('input');
-          for (let i = 0; i < inputs.length; i++) {
-            if (inputs[i].getAttribute('name') === '_csrf') {
-              return inputs[i].getAttribute('value');
-            }
-          }
-          return '';
-        },
+        parseCsrfToken: parseLoginCsrfToken,
       });
       if (authentication.ok) {
         // get CSRF token
@@ -831,11 +821,20 @@ export default function App() {
       'fileDownloadStatus',
       'fileDownloadInProgress',
       'downloadFiles',
+      'session_expired',
     ];
 
     while (isMountedRef.current) {
       const json = NativeBridgeModule.getFlagsSync(POLL_KEYS);
       const latest = JSON.parse(json);
+      if (latest.session_expired) {
+        // The sync service found the session gone and could not log in again.
+        // Show the login form once; the notice is cleared so it is not repeated.
+        await setDataInAsyncStorage('session_expired', '');
+        setEnableWSPage(false);
+        setEnableLoginPage(true);
+        setLoginStatusMessage('❌ ' + latest.session_expired);
+      }
       setAvailableFileCount(Number(latest.availableFileCount) || 0);
       setFileDownloadStatus(latest.fileDownloadStatus || '');
       setIsDownloadingFiles(latest.fileDownloadInProgress === 'true' || latest.downloadFiles === 'true');

@@ -15,6 +15,7 @@ import {
   RTCSessionDescription,
 } from 'react-native-webrtc';
 import {discoverServer} from './ServerDiscovery';
+import {createSessionRecovery, loginWithSavedCredentials} from './SessionRecovery';
 import {checkForUpdates} from './UpdateChecker';
 import {downloadDirectoryLabel} from './DownloadDirectory';
 import {webSocketErrorMessage, webSocketCloseMessage} from './WebSocketStatus';
@@ -201,6 +202,42 @@ module.exports = async (inputData = null) => {
         console.warn('Could not show clock skew notification', notificationError);
       }
     };
+    // A dead session is repaired with the saved credentials, paced by a
+    // backoff that lasts for the whole run, not one reconnect.
+    const sessionRecovery = createSessionRecovery({
+      wait: delay => waitForRetry(delay),
+      login: async () =>
+        loginWithSavedCredentials({
+          serverUrl: await getDataFromAsyncStorage('server_url'),
+          fetchRequest: fetch,
+          signal: serviceController.signal,
+          readSetting: getDataFromAsyncStorage,
+          saveSetting: setDataInAsyncStorage,
+        }),
+    });
+    // Without usable credentials there is nothing to retry: say so once, stop
+    // sync, and let the app show its login form.
+    const signOut = async message => {
+      await setDataInAsyncStorage('wsStatusMessage', '❌ ' + message);
+      await setDataInAsyncStorage('session_expired', message);
+      try {
+        await notifee.displayNotification({
+          id: 'ClipCascade_Signed_Out_Notification_Id',
+          title: 'ClipCascade is signed out',
+          body: message,
+          android: {
+            channelId: 'ClipCascade_Connection_Status',
+            smallIcon: 'ic_small_icon',
+            pressAction: {id: 'default', launchActivity: 'default'},
+          },
+        });
+      } catch (notificationError) {
+        console.warn('Could not show signed-out notification', notificationError);
+      }
+      // Sync is switched off, so nothing restarts the service into the same
+      // dead session.
+      bridge.requestServiceRunStopSync(runId, true);
+    };
     let clipboardStarted = false;
     const stopClipboard = async () => {
       if (clipboardStarted) {
@@ -290,9 +327,26 @@ module.exports = async (inputData = null) => {
               for (const key of ['server_mode', 'websocket_url', 'stun_url', 'maxsize']) {
                 await setDataInAsyncStorage(key, next[key]);
               }
+              sessionRecovery.reset();
               return next;
             } catch (error) {
               if (!run.isCurrent() || serviceController.signal.aborted || transportStopped) return null;
+              if (error.sessionExpired) {
+                if (!sessionRecovery.failed()) {
+                  await setDataInAsyncStorage('wsStatusMessage', '⏳ Session expired; signing in again…');
+                }
+                const recovery = await sessionRecovery.attempt();
+                if (!run.isCurrent() || serviceController.signal.aborted || transportStopped) return null;
+                if (recovery.outcome === 'signedOut') {
+                  await signOut(recovery.message);
+                  return null;
+                }
+                if (recovery.outcome === 'retry') {
+                  await setDataInAsyncStorage('wsStatusMessage', '❌ Session expired; signing in again failed: ' + recovery.message + '; retrying…');
+                }
+                // Ask the server again: a second expiry waits for the backoff.
+                continue;
+              }
               await setDataInAsyncStorage('wsStatusMessage', '❌ ' + error.message + '; retrying…');
               await waitForRetry();
             }
