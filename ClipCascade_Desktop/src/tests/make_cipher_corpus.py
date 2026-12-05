@@ -29,8 +29,8 @@ def nonce_for(name, size=12):
     return hashlib.sha256(("nonce:" + name).encode()).digest()[:size]
 
 
-def encrypt(name, plaintext, key=KEY, nonce_size=12):
-    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce_for(name, nonce_size))
+def encrypt(name, plaintext, key=KEY, nonce_size=12, mac_len=16):
+    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce_for(name, nonce_size), mac_len=mac_len)
     ct, tag = cipher.encrypt_and_digest(plaintext.encode("utf-8"))
     return cipher.nonce, ct, tag
 
@@ -90,7 +90,7 @@ add("cipher_counter_time_based", "accept",
 
 n, ct, tag = encrypt("cipher_nonce_16_bytes", inner_json("text", SENDER, 7, NOW_MS, "hello"), nonce_size=16)
 add("cipher_nonce_16_bytes", "accept",
-    "older desktop builds used 16-byte nonces; decryption stays length-agnostic",
+    "older desktop builds used 16-byte nonces; 12 to 16 bytes stay accepted",
     env(blob(b64(n), b64(ct), b64(tag))), "hello", "text")
 
 n, ct, tag = encrypt("cipher_bound_string_true", inner_json("text", SENDER, 7, NOW_MS, "hello"))
@@ -167,6 +167,55 @@ shape_cases = [
      "un-bound ciphertext is refused without the legacy opt-in"),
 ]
 for name, b, why in shape_cases:
+    add(name, "reject", why, env(json.dumps(b, separators=(",", ":"))))
+
+# --- reject: strict base64 and field lengths, checked before any decoding -----
+# Every case here is a correctly encrypted, correctly bound message with one
+# unauthenticated field out of shape, so only the field check can refuse it:
+# a lenient base64 decoder would recover the original bytes and decrypt it.
+inner = inner_json("text", SENDER, 7, NOW_MS, "hello")
+for name, size, why in [
+    ("cipher_nonce_11_bytes", 11, "nonce must decode to 12-16 bytes; this one is a valid 11-byte GCM nonce"),
+    ("cipher_nonce_17_bytes", 17, "nonce must decode to 12-16 bytes; this one is a valid 17-byte GCM nonce"),
+]:
+    n, ct, tag = encrypt(name, inner, nonce_size=size)
+    add(name, "reject", why, env(blob(b64(n), b64(ct), b64(tag))))
+
+n, ct, tag = encrypt("cipher_tag_15_bytes", inner, mac_len=15)
+add("cipher_tag_15_bytes", "reject",
+    "tag must decode to exactly 16 bytes; this one is a genuine 15-byte GCM tag",
+    env(blob(b64(n), b64(ct), b64(tag))))
+
+n, ct, tag = encrypt("cipher_tag_17_bytes", inner)
+add("cipher_tag_17_bytes", "reject",
+    "tag must decode to exactly 16 bytes; this one is the real tag plus one byte",
+    env(blob(b64(n), b64(ct), b64(tag + b"\x00"))))
+
+n, ct, tag = encrypt("cipher_strict_base64", inner)
+assert b64(tag).endswith("=="), "a 16-byte tag always ends in two padding characters"
+# The ciphertext of this fixed message has '+' or '/' in its base64 form,
+# which the URL-safe case needs; fail loudly if the inputs ever change that.
+assert "+" in b64(ct) or "/" in b64(ct)
+for name, fields, why in [
+    ("cipher_tag_missing_padding", {"tag": b64(tag).rstrip("=")},
+     "base64 length must be a multiple of 4; lenient decoders accept missing padding"),
+    ("cipher_tag_excess_padding", {"tag": b64(tag) + "===="},
+     "at most two padding characters"),
+    ("cipher_ciphertext_inner_space", {"ciphertext": b64(ct)[:4] + " " + b64(ct)[4:]},
+     "whitespace is not base64; lenient decoders skip it"),
+    ("cipher_nonce_trailing_newline", {"nonce": b64(n) + "\n"},
+     "a trailing newline is not base64 (and must not slip past an end-of-line anchor)"),
+    ("cipher_ciphertext_dollar", {"ciphertext": b64(ct)[:4] + "$" + b64(ct)[4:]},
+     "characters outside the alphabet are refused, not skipped"),
+    ("cipher_ciphertext_url_safe", {"ciphertext": b64(ct).replace("+", "-").replace("/", "_")},
+     "the URL-safe alphabet is not accepted"),
+    ("cipher_ciphertext_empty", {"ciphertext": ""},
+     "empty ciphertext"),
+    ("cipher_tag_empty", {"tag": ""},
+     "empty tag"),
+]:
+    b = {"nonce": b64(n), "ciphertext": b64(ct), "tag": b64(tag), "bound": True}
+    b.update(fields)
     add(name, "reject", why, env(json.dumps(b, separators=(",", ":"))))
 
 e = good("cipher_payload_object")

@@ -177,5 +177,132 @@ class WrapFailsClosedTests(unittest.TestCase):
         self.assertEqual(envelope["payload"], "plain")
 
 
+class CipherBlobFieldTests(unittest.TestCase):
+    def setUp(self):
+        self.cipher = _cipher()
+        self.good = _blob(self.cipher, "hello")
+
+    def test_well_formed_blob_decodes(self):
+        fields = protocol_v2.decode_cipher_blob(self.good)
+        self.assertEqual(len(fields["nonce"]), 12)
+        self.assertEqual(len(fields["tag"]), 16)
+        self.assertEqual(self.cipher.decrypt(**fields), "hello")
+
+    def test_nonce_length_window(self):
+        for size, accepted in ((11, False), (12, True), (13, True), (16, True), (17, False)):
+            with self.subTest(size=size):
+                blob = dict(self.good, nonce=_b64(os.urandom(size)))
+                if accepted:
+                    protocol_v2.decode_cipher_blob(blob)
+                else:
+                    with self.assertRaises(ValueError):
+                        protocol_v2.decode_cipher_blob(blob)
+
+    def test_tag_must_be_exactly_16_bytes(self):
+        for size in (0, 12, 15, 17, 32):
+            with self.subTest(size=size):
+                with self.assertRaises(ValueError):
+                    protocol_v2.decode_cipher_blob(dict(self.good, tag=_b64(os.urandom(size))))
+
+    def test_only_strict_base64_is_accepted(self):
+        tag = self.good["tag"]
+        ciphertext = self.good["ciphertext"]
+        bad_fields = [
+            {"tag": tag.rstrip("=")},                      # missing padding
+            {"tag": tag + "===="},                         # too much padding
+            {"tag": tag[:-2] + "=A"},                      # padding inside
+            {"ciphertext": ciphertext[:4] + " " + ciphertext[4:]},
+            {"ciphertext": ciphertext[:4] + "\n" + ciphertext[4:]},
+            {"nonce": self.good["nonce"] + "\n"},          # passes a "$" anchor
+            {"ciphertext": ciphertext[:4] + "$" + ciphertext[4:]},
+            {"ciphertext": "-_-_"},                        # URL-safe alphabet
+            {"ciphertext": "!!!"},
+            {"ciphertext": ""},
+            {"nonce": ""},
+            {"tag": ""},
+            {"nonce": None},
+            {"nonce": 12},
+            {"nonce": {"length": 10 ** 9}},
+            {"ciphertext": ["QUJD"]},
+            {"tag": b"QUJDQUJDQUJDQUJDQUJDQQ=="},
+        ]
+        for fields in bad_fields:
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValueError):
+                    protocol_v2.decode_cipher_blob(dict(self.good, **fields))
+        for missing in ("nonce", "ciphertext", "tag"):
+            blob = dict(self.good)
+            del blob[missing]
+            with self.subTest(missing=missing):
+                with self.assertRaises(ValueError):
+                    protocol_v2.decode_cipher_blob(blob)
+        for not_an_object in (None, [], "x", 3):
+            with self.assertRaises(ValueError):
+                protocol_v2.decode_cipher_blob(not_an_object)
+
+    def test_malformed_field_never_reaches_the_cipher(self):
+        cipher = MagicMock(wraps=self.cipher)
+        envelope = {
+            "v": 2, "type": "text", "senderDeviceId": "dev", "counter": 1,
+            "ts": int(time.time() * 1000),
+            "payload": json.dumps(dict(self.good, bound=True, tag=self.good["tag"] + "\n")),
+        }
+        with self.assertRaises(ValueError):
+            unwrap_inbound(envelope, cipher_manager=cipher, cipher_enabled=True)
+        self.assertEqual(cipher.mock_calls, [])
+
+    def test_legacy_paths_apply_the_same_checks(self):
+        good = json.dumps(self.good)
+        self.assertEqual(
+            decrypt_legacy_blob(good, cipher_manager=self.cipher, allow_legacy_v1=True), "hello"
+        )
+        self.assertEqual(
+            unwrap_inbound(
+                {"payload": good, "type": "text"},
+                cipher_manager=self.cipher, cipher_enabled=True, allow_legacy_v1=True,
+            ),
+            ("hello", "text"),
+        )
+        encrypted_17 = self.cipher.encrypt("hello")
+        bad_blobs = [
+            dict(self.good, nonce=_b64(os.urandom(11))),
+            dict(self.good, nonce=_b64(os.urandom(17))),
+            dict(self.good, tag=_b64(encrypted_17["tag"][:15])),
+            dict(self.good, tag=_b64(encrypted_17["tag"] + b"\0")),
+            dict(self.good, ciphertext=self.good["ciphertext"] + "\n"),
+            dict(self.good, ciphertext=self.good["ciphertext"][:4] + "$" + self.good["ciphertext"][4:]),
+            dict(self.good, tag=self.good["tag"].rstrip("=")),
+            dict(self.good, nonce=7),
+        ]
+        for blob in bad_blobs:
+            cipher = MagicMock(wraps=self.cipher)
+            payload = json.dumps(blob)
+            with self.subTest(blob=blob):
+                with self.assertRaises(ValueError):
+                    decrypt_legacy_blob(payload, cipher_manager=cipher, allow_legacy_v1=True)
+                with self.assertRaises(ValueError):
+                    unwrap_inbound(
+                        {"payload": payload, "type": "text"},
+                        cipher_manager=cipher, cipher_enabled=True, allow_legacy_v1=True,
+                    )
+                self.assertEqual(cipher.mock_calls, [])
+        for payload in ("not json", "[1]", "7", 7, None, {"nonce": "x"}):
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    decrypt_legacy_blob(payload, cipher_manager=self.cipher, allow_legacy_v1=True)
+                with self.assertRaises(ValueError):
+                    unwrap_inbound(
+                        {"payload": payload, "type": "text"},
+                        cipher_manager=self.cipher, cipher_enabled=True, allow_legacy_v1=True,
+                    )
+
+    def test_legacy_v1_with_cipher_enabled_needs_a_cipher(self):
+        with self.assertRaises(ValueError):
+            unwrap_inbound(
+                {"payload": json.dumps(self.good), "type": "text"},
+                cipher_manager=None, cipher_enabled=True, allow_legacy_v1=True,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

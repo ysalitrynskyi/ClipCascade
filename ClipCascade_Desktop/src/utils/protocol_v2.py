@@ -11,8 +11,10 @@ AES-GCM AAD is not used for cross-client compatibility (RN AES-GCM has no AAD).
 from __future__ import annotations
 
 import base64
+import binascii
 import heapq
 import json
+import re
 import threading
 import time
 import uuid
@@ -29,6 +31,63 @@ MIN_COUNTER = 1
 # absurd value would pin a sender's window (every later counter then fails the
 # "counter <= last - max" check) and wedge that device until restart.
 MAX_COUNTER = 2**53 - 1
+GCM_TAG_BYTES = 16
+# 12 is what every current client emits; older desktop builds emitted 16.
+GCM_NONCE_MIN_BYTES = 12
+GCM_NONCE_MAX_BYTES = 16
+_STRICT_BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+
+
+def _strict_base64(value, field: str) -> bytes:
+    """
+    Decode one unauthenticated base64 field, or raise ValueError.
+
+    These fields arrive before anything is authenticated, so they are held to
+    the exact alphabet and padding first. A lenient decoder silently skips
+    foreign characters, which lets two runtimes read different bytes from the
+    same frame; mobile applies the same rule before its native crypto call.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"Encrypted payload field '{field}' must be a string")
+    if not value or len(value) % 4 != 0 or _STRICT_BASE64.fullmatch(value) is None:
+        raise ValueError(f"Encrypted payload field '{field}' is not strict base64")
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(
+            f"Encrypted payload field '{field}' is not strict base64"
+        ) from e
+
+
+def decode_cipher_blob(blob) -> dict:
+    """
+    Validate and decode {nonce, ciphertext, tag}. Returns the three as bytes.
+
+    Runs before any decryption on both the bound and the legacy path, so a
+    malformed field is a protocol error rather than whatever the cipher
+    library makes of it.
+    """
+    if not isinstance(blob, dict):
+        raise ValueError("Encrypted payload must be a JSON object")
+    nonce = _strict_base64(blob.get("nonce"), "nonce")
+    ciphertext = _strict_base64(blob.get("ciphertext"), "ciphertext")
+    tag = _strict_base64(blob.get("tag"), "tag")
+    if not GCM_NONCE_MIN_BYTES <= len(nonce) <= GCM_NONCE_MAX_BYTES:
+        raise ValueError("Encrypted payload nonce has an invalid length")
+    if len(tag) != GCM_TAG_BYTES:
+        raise ValueError("Encrypted payload tag has an invalid length")
+    return {"nonce": nonce, "ciphertext": ciphertext, "tag": tag}
+
+
+def _decrypt_legacy_payload(payload, cipher_manager) -> str:
+    """Decrypt a bare {nonce, ciphertext, tag} JSON string (legacy opt-in only)."""
+    if not isinstance(payload, str):
+        raise ValueError("Encrypted payload must be a string")
+    try:
+        blob = json.loads(payload)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid encrypted payload JSON: {e}") from e
+    return cipher_manager.decrypt(**decode_cipher_blob(blob))
 
 
 class ReplayCache:
@@ -317,13 +376,10 @@ def unwrap_inbound(
                 "Rejected legacy v1 message (no replay or metadata binding). "
                 "Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
             )
-        if cipher_enabled and cipher_manager is not None:
-            from utils.cipher_manager import CipherManager
-
-            if isinstance(payload, str):
-                payload = cipher_manager.decrypt(
-                    **CipherManager.decode_from_json_string(payload)
-                )
+        if cipher_enabled:
+            if cipher_manager is None:
+                raise ValueError("Encryption is enabled but no cipher is configured")
+            payload = _decrypt_legacy_payload(payload, cipher_manager)
         return payload, payload_type
 
     if version != PROTOCOL_VERSION:
@@ -361,20 +417,7 @@ def unwrap_inbound(
             blob = json.loads(payload)
         except json.JSONDecodeError as e:
             raise ValueError(f"Invalid encrypted payload JSON: {e}") from e
-        if not isinstance(blob, dict):
-            raise ValueError("Encrypted payload must be a JSON object")
-
-        nonce = blob.get("nonce")
-        ciphertext = blob.get("ciphertext")
-        tag = blob.get("tag")
-        if not all(isinstance(x, str) for x in (nonce, ciphertext, tag)):
-            raise ValueError("Encrypted payload missing base64 fields")
-
-        plain = cipher_manager.decrypt(
-            nonce=base64.b64decode(nonce),
-            ciphertext=base64.b64decode(ciphertext),
-            tag=base64.b64decode(tag),
-        )
+        plain = cipher_manager.decrypt(**decode_cipher_blob(blob))
 
         # "bound" travels outside the AEAD, so it is attacker-mutable. Treat
         # anything other than a bound envelope as legacy and refuse it by
@@ -434,9 +477,7 @@ def decrypt_legacy_blob(
             "Rejected legacy un-versioned ciphertext (no replay or metadata "
             "binding). Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
         )
-    from utils.cipher_manager import CipherManager
-
-    return cipher_manager.decrypt(**CipherManager.decode_from_json_string(payload))
+    return _decrypt_legacy_payload(payload, cipher_manager)
 
 
 def is_v2_message(body: dict) -> bool:
