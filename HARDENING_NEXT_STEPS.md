@@ -86,7 +86,9 @@ v3.5.1.
   credential store P2P stops with one message instead of making a new identity at every start.
 - Mobile: clipboard images are capped at 16 megapixels (was 40). On Android 9 and later an image
   above the cap is scaled to it, not to the next power of two below it, which kept as little as a
-  quarter (a 24 MP photo arrived as 6 MP).
+  quarter (a 24 MP photo arrived as 6 MP). An image with more than 8 bits per channel (a 16-bit
+  PNG, a 10-bit HEIF) decodes at eight bytes per pixel instead of four, so it is capped at 8
+  megapixels and stays within the same memory.
 - Mobile: the Quick Settings tile and the notification's "Share clipboard now" action read the
   clipboard once the app's window has focus. They used to read it while the app was still coming
   to the front, before Android allows a read, so a tap made while sync was running shared
