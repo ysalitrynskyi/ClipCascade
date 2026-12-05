@@ -16,20 +16,40 @@ Prefer running the server and all clients on a **Tailscale tailnet** so you neve
 
 ## What the server learns from your password
 
-This is upstream's design, unchanged in this fork, and it decides how much you have to trust whoever runs the server.
+Since v3.5.1-hardened.3 the apps and the server's web pages sign in with format 2
+([`docs/LOGIN_FORMAT_2.md`](docs/LOGIN_FORMAT_2.md)). This decides how much you have to trust
+whoever runs the server.
 
-- At login the client sends the server an unsalted SHA3-512 hash of your password.
-- The key that encrypts your clipboard is derived from the **same password**: PBKDF2-SHA256 with 664,937 rounds by default, salted with your username, the password itself and the optional encryption salt from advanced settings.
-- So whoever runs or compromises the server, and anyone else who can read the login request (a TLS-terminating proxy, or anyone on the network path when the server URL is plain `http://` outside a Tailscale or other WireGuard tunnel), can test password guesses offline at SHA3 speed, without paying the PBKDF2 cost. A guessed password gives them the key, and the key decrypts every clipboard message they have recorded or will see.
+- At sign-in the client sends a credential derived from your username and password with
+  PBKDF2-SHA256 at 664,937 iterations, under a label of its own. The server stores it under
+  BCrypt. Before format 2 it sent an unsalted SHA3-512 hash of the password.
+- The key that encrypts your clipboard is still derived from the **same password**, with a
+  different salt: your username, the password itself and the optional encryption salt from
+  advanced settings. The credential does not lead to the key; the only way from one to the
+  other is guessing the password.
+- So whoever runs or compromises the server, and anyone else who can read the sign-in request
+  (a TLS-terminating proxy, or anyone on the network path when the server URL is plain
+  `http://` outside a Tailscale or other WireGuard tunnel), can still test password guesses
+  offline, but each guess costs 664,937 PBKDF2 iterations instead of one SHA3 hash. A guessed
+  password still gives them the key, and the key decrypts every clipboard message they have
+  recorded or will see.
 - There is no forward secrecy: the key stays the same until the password changes.
+- The server's web pages come from the server. A server you do not trust can change them and
+  read the password typed into them; on such a server, sign in with the desktop or Android
+  app only.
+- An account created before v3.5.1-hardened.3 keeps its old stored value until its first
+  sign-in with the password on the new server, which moves it to format 2. Until then, a
+  sign-in attempt shows that the username exists. An administrator can move an account nobody
+  uses by setting a new password for it on the admin page.
 
 What to do:
 
 - Run your own server, on a network you control. Do not use a server run by someone you would not give your clipboard to.
-- Use a long random password, for example five or more random words, or 20 or more random characters. A short or reused password can be recovered from the login hash.
+- Use a long random password, for example five or more random words, or 20 or more random characters. The slow derivation makes each guess expensive, but a short or reused password can still be guessed.
 - Optionally set the same long random **encryption salt** on every device (advanced settings). It goes into the key but is never sent to the server, so a recovered password alone is then not enough to derive the key. Every device must use exactly the same salt, or they cannot decrypt each other's messages.
-
-Separate derivations for the login credential and the encryption key are planned for a later release.
+- Update the server before the apps. Apps older than v3.5.1-hardened.3 cannot sign in to a
+  format 2 server (they show `Login failed: 426`), and newer apps send nothing to an older
+  server and ask you to update it.
 
 ## Server deployment
 

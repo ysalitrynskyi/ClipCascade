@@ -5,6 +5,87 @@ What this fork changed, release by release (newest first), and what is still ope
 (2026-07-16) found over-claiming; blockers below were fixed in a follow-up patch. Remaining items
 are honestly **not** "fully done."
 
+## v3.5.1-hardened.3
+
+Fixes the last high finding of the 2026-12-04 review: the login credential and the clipboard
+encryption key are now derived separately. Design, protocol and reasoning:
+[`docs/LOGIN_FORMAT_2.md`](docs/LOGIN_FORMAT_2.md).
+
+**Sign-in format 2**
+
+- Clients no longer send an unsalted SHA3-512 of the password. They send a credential derived
+  with PBKDF2-HMAC-SHA256 over 664,937 iterations, salted with a fixed label and the username,
+  then put through one more labelled HMAC step. Guessing the password from it now costs as much
+  as guessing it from the encryption key; before, each guess cost one SHA3. The encryption key
+  is unchanged, so updated and not-yet-updated devices keep decrypting each other's clipboard.
+- The server stores the credential as `{login2}` followed by its BCrypt hash (cost 12) in the
+  existing password column: no schema change, the same on H2 and PostgreSQL. An account keeps
+  its old value until its first sign-in with the typed password on an updated app or on the web
+  page. The server then answers `409`, the client repeats the request once with the old value
+  added, and the server stores format 2 in its place. Sessions are not touched.
+- Mixed versions fail closed. The server refuses a sign-in without `login_format=2` with `426`
+  before checking anything (this fork's older apps show "Login failed: 426"). An updated app finds no format
+  marker on an older server's login page and sends nothing. An app that has signed in to an
+  account with format 2 refuses a later request for the old value, which only a server restored
+  from a backup, or a hostile one, would make. Signing in again automatically never sends the
+  old value.
+- A saved format 1 login (encryption off with "save password") is discarded once, and the app
+  asks for the password.
+- Every route that sets a password takes only a format 2 credential and refuses a SHA3 digest.
+  The initial administrator from `CC_INITIAL_ADMIN_PASSWORD` is stored in format 2.
+- The username salts the credential, so a rename needs a password for the new name:
+  `/admin/update-username` takes `newPassword`, and for the administrator's own account also
+  `currentPassword`. The account page asks for them in a dialog instead of the browser's
+  `prompt()`; renaming another user on the admin page sets a new password for them.
+- The reverse-proxy `check_connection.py` signs in with format 2 and moves a format 1 account
+  the same way.
+
+**Server**
+
+- A failed sign-in no longer leaves the submitted form in the session. Since Spring Security 6.5
+  (Spring Boot 3.5, so v3.5.1-hardened.2 only), the exception that the default failure handler
+  keeps in the session carries the failed request. With `CC_SESSION_PERSISTENCE_ENABLED=true`
+  the password field of a failed attempt, the SHA3 digest of the mistyped password, was written
+  to the session table and stayed there after the next successful sign-in. The failure handler
+  no longer stores the exception, a successful sign-in removes one left in its session, and at
+  start a server with persistent sessions deletes the records that hardened.2 stored.
+
+**Tests**
+
+- Server: the credential against fixed vectors and the JDK's own PBKDF2; the password encoder;
+  sign-in, the move from format 1, a refused move, `426`, `400`, sign-up, password changes and
+  renames against an H2 database in PostgreSQL mode with sessions kept in it, including a check
+  that no attempt leaves its values in a session. CI also runs the web pages' credential code
+  under Node against the same vectors (`src/test/js/login-credential.test.mjs`).
+- Desktop and mobile: the vectors, every server answer above, the remembered moved accounts,
+  discarded format 1 logins, and signing in again with a saved credential.
+- End to end on a local server, started on a database that v3.5.1-hardened.2 had written
+  (format 1 accounts, sessions kept in the database, one failed sign-in kept in a session): the
+  failed sign-in record was removed at start. A hardened.2 desktop whose session was kept went
+  on syncing; a fresh hardened.2 sign-in got `426`. Desktops on this release moved accounts at
+  their first sign-in and synced encrypted text with each other and with that hardened.2 desktop
+  in every direction. The Android release build, on an Android 15 emulator, moved an account,
+  refused a wrong password, signed in again, and synced encrypted text with a desktop both ways.
+  On the web pages (served from `localhost`, so through Web Crypto) the admin account was moved
+  at sign-in, changed its password and renamed itself; a user was added, given a new password
+  and renamed, and each result was checked by signing in from a desktop. On a page served over
+  plain HTTP only the derivation was run: it matched the vectors in plain JavaScript.
+  `check_connection.py` and the API.md login example each moved an account. At the end every
+  account was in format 2 and no session held a failed sign-in.
+
+**Still open**
+
+- PBKDF2 is not memory-hard. Anyone who sees the credential or the database can still try
+  passwords offline at 664,937 iterations per guess, so only a long random password is safe.
+- Until an account has been moved, a `409` tells a guesser that it exists (rate limited like
+  any sign-in). An administrator can move an account nobody uses by setting a new password.
+- The iOS app runs the JavaScript PBKDF2 fallback, twice per sign-in with encryption on; one run
+  took about 8 seconds under Node on a Mac. It was not built or measured on a phone.
+- A hostile server can still read a password typed into the web pages it serves, and can ask a
+  freshly installed app for the old value once.
+- Format 2 on Android was checked on an emulator only, not on a real phone.
+- The other items listed as still open for v3.5.1-hardened.2 below are unchanged.
+
 ## v3.5.1-hardened.2
 
 Fixes from an independent review (2026-12-04) of everything this fork changes against upstream
@@ -257,6 +338,7 @@ the final address.
 | Share + QS tile + notification action + in-app capture button | Done |
 | CSP `script-src 'self'` (no script unsafe-inline) | Done (after unlock-form fix) |
 | Version 3.5.1 on every app surface, iOS included, checked by `check-versions.py` | Done |
+| Login credential derived separately from the encryption key (sign-in format 2, `docs/LOGIN_FORMAT_2.md`) | Done in v3.5.1-hardened.3; desktop, Android (emulator), web pages and a hardened.2 database checked end to end |
 | CI: versions and release scripts, server, mobile jest, desktop tests, Android assemble, compose rendering, SBOM artifact, blocking Trivy and `pip-audit` | Present; publish and release run it on the commit they ship |
 
 ## Tailscale / private mesh (supported)
@@ -287,13 +369,12 @@ the final address.
 | Desktop P2P stream cap | Peer-declared `wireSizeInBytes` can now only **lower** the cap, never raise it (clamped to `limit * 4`). STOMP frames over eight times the receive limit (plus 64 KiB) are dropped before parsing since 2026-12-04, but websocket-client still reads the whole frame into memory first. |
 | Mobile fragment DoS caps | Desktop's validator is ported: UUID id, safe-integer index/total, `MAX_RECEIVING_FRAGMENTS` 4096. Since 2026-12-04 a fragment count that cannot fit the local receive limit is refused too. |
 | Password-change rate limiting | `updateOwnPassword` never touches `BruteForceProtectionService`. BCrypt strength 12 → an authenticated caller can burn CPU, and a session-hijacker can brute-force the current password unthrottled. |
-| Server password strength | Cannot be enforced: all clients pre-hash, so `UserValidator` only ever sees a 128-hex string. `minlength=12` in the UI is advisory. |
+| Server password strength | Cannot be enforced: all clients derive the credential before sending it, so `UserValidator` only ever sees 64 hex characters (sign-in format 2). `minlength=12` in the UI is advisory. |
 | Session cookie flags | `SameSite=Lax` by default since 2026-12-04, and the JDBC session cookie honours `server.servlet.session.cookie.*`. `reverse-proxy/compose.yml` sets the forward-headers strategy and `Secure`; the plain `docker-compose` setup does not, which suits HTTP over Tailscale but leaves JSESSIONID without `Secure` behind any other TLS proxy unless `SERVER_SERVLET_SESSION_COOKIE_SECURE=true` is set. |
 | `/donate` open redirect | Server still redirects to the `funding` field fetched from GitHub with no scheme/host allowlist; default-off (`CC_DONATIONS_ENABLED=false`). Both clients open only `https` links on an allowlisted host. |
 | Client requests to GitHub | With update notifications on (the default), desktop and mobile fetch this fork's `version.json` at startup and once a day, so GitHub sees each device's IP; with them off, nothing. The Donate entry fetches upstream's `metadata.json` only when clicked. |
 | iOS native CI | No macOS/`xcodebuild` job. |
 | `style-src 'unsafe-inline'` | Still required for legacy inline styles. |
-| Username change | Still uses `prompt()`. |
 | FloatingActivity class | Still in APK (unused, not launched, `exported="false"`). |
 | README | Some historical ADB/READ_LOGS text may remain marked deprecated. |
 
@@ -371,19 +452,19 @@ Tests: desktop 22 → 34, mobile 13 → 28, server 4 → 14.
 
 ```text
 Do NOT claim remaining work is done. Priority:
-1. Derive the login credential and the encryption key separately, so the
-   server no longer gets a fast hash of the password the key comes from.
-2. Confirm the 12-byte GCM nonce on a real iOS device. The emit side is fixed
+1. Confirm the 12-byte GCM nonce on a real iOS device. The emit side is fixed
    (cipher_manager.py) but CryptoKit was never executed here, so it is reasoned
-   from Apple's contract rather than observed.
-3. Give each desktop its own device id in P2S even when DATA is copied.
-4. Mobile P2P Ed25519 (or HMAC) signed signaling matching desktop device_trust.
-5. Interactive pairing UI (or document TOFU as intentional).
-6. Rate-limit updateOwnPassword.
-7. iOS CI if certificates are available.
-8. Drop style-src unsafe-inline after scrubbing inline styles.
+   from Apple's contract rather than observed. Measure sign-in format 2 there
+   too (JavaScript PBKDF2).
+2. Give each desktop its own device id in P2S even when DATA is copied.
+3. Mobile P2P Ed25519 (or HMAC) signed signaling matching desktop device_trust.
+4. Interactive pairing UI (or document TOFU as intentional).
+5. Rate-limit updateOwnPassword.
+6. iOS CI if certificates are available.
+7. Drop style-src unsafe-inline after scrubbing inline styles.
 
 Verify: scripts/check-versions.py, python3 -m unittest discover -s scripts/tests,
-desktop unittest, mobile jest, mvnw test.
+desktop unittest, mobile jest, mvnw test, and in ClipCascade_Server/ClipCascade_Backend
+node --test src/test/js/login-credential.test.mjs.
 Cross-test: encrypted v2 clipboard desktop<->mobile on P2S, on real devices.
 ```
