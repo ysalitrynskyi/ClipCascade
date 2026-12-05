@@ -19,6 +19,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/check-versions.py
+      - name: Tests for the CI and release scripts
+        run: python -m unittest discover -s scripts/tests -v
 
   server:
     runs-on: ubuntu-latest
