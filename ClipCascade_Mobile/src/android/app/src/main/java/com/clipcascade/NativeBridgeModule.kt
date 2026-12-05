@@ -128,7 +128,13 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
         try {
             promise.resolve(ProtectedStorage.read(asyncBridge, name))
         } catch (error: Exception) {
-            promise.reject("PROTECTED_STORAGE_READ", "Could not read protected ClipCascade data", error)
+            // The caller deletes the stored row only for the first code.
+            val code = if (ProtectedStorage.isUnrecoverable(error)) {
+                "PROTECTED_STORAGE_UNRECOVERABLE"
+            } else {
+                "PROTECTED_STORAGE_READ"
+            }
+            promise.reject(code, "Could not read protected ClipCascade data", error)
         }
     }
 
