@@ -13,7 +13,7 @@ import notifee from '@notifee/react-native';
 import AesGcmCrypto from 'react-native-aes-gcm-crypto';
 import {RTCPeerConnection} from 'react-native-webrtc';
 import {setDataInAsyncStorage} from '../AsyncStorageManagement';
-import {buildTransportFrame, wrapOutbound} from '../protocolV2';
+import {buildTransportFrame, wrapOutbound, CLOCK_SKEW_NOTICE} from '../protocolV2';
 import {contentParts} from '../BinaryProtocol';
 
 // Spy on the step that decodes inbound attachments (hashing goes through it).
@@ -260,8 +260,24 @@ describe('P2S service', () => {
     expect(Object.keys(outer).sort()).toEqual(['metadata', 'payload', 'type']);
     const envelope = JSON.parse(outer.payload);
     expect(envelope.v).toBe(2);
-    expect(envelope.counter).toBe(1);
+    // No counter was stored, so the first one starts from the clock floor
+    // rather than 1, which a peer that saw this device before would reject.
+    expect(envelope.counter).toBeGreaterThan((Date.now() - 60000) * 1000);
+    expect(envelope.counter).toBeLessThanOrEqual(Date.now() * 1000 + 1);
+    expect(flags.send_counter).toBe(String(envelope.counter));
     expect(JSON.parse(envelope.payload).bound).toBe(true);
+
+    // The next message uses the next counter, not a new clock reading.
+    DeviceEventEmitter.emit('onClipboardChange', {
+      content: 'second outgoing text',
+      type: 'text',
+      clipboardRevision: '1001',
+      clipboardEcho: false,
+    });
+    await waitFor(() => client.published.length === 2);
+    const second = JSON.parse(JSON.parse(client.published[1].body).payload);
+    expect(second.counter).toBe(envelope.counter + 1);
+    client.published.length = 1;
   });
 
   test('an oversized inbound image is rejected before it is decoded', async () => {
@@ -312,6 +328,40 @@ describe('P2S service', () => {
     });
     await settle();
     expect(client.published).toHaveLength(1);
+  });
+
+  test('a clock-skew rejection is explained to the user once per run', async () => {
+    notifee.displayNotification.mockClear();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realNow = Date.now;
+    const late = async counter => {
+      const clock = jest
+        .spyOn(Date, 'now')
+        .mockImplementation(() => realNow() - 11 * 60 * 1000);
+      try {
+        return await peerEnvelope('from a wrong clock', counter, 'skewed-device');
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    const skewNotices = () =>
+      notifee.displayNotification.mock.calls.filter(
+        ([notification]) => notification.id === 'ClipCascade_Clock_Skew_Notification_Id',
+      );
+    for (const counter of [1, 2]) {
+      flags.wsStatusMessage = '';
+      await deliver({
+        headers: {},
+        body: JSON.stringify(buildTransportFrame(await late(counter), 'text')),
+      });
+      await waitFor(() => flags.wsStatusMessage === '⚠️ ' + CLOCK_SKEW_NOTICE);
+    }
+    // Every rejection is logged; only the first one notifies.
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+    expect(skewNotices()).toHaveLength(1);
+    expect(skewNotices()[0][0].body).toBe(CLOCK_SKEW_NOTICE);
+    expect(bridge.copyTextToClipboard).not.toHaveBeenCalled();
   });
 });
 
@@ -535,6 +585,57 @@ describe('P2P service', () => {
     expect(RTCPeerConnection.mock.calls.length).toBe(created + 1);
     expect(flags.wsStatusMessage).toBe('✅ Connected');
     expect({}.signalingState).toBeUndefined();
+  });
+
+  test('a transfer longer than the skew window is judged by its first fragment', async () => {
+    const wire = JSON.stringify(await peerEnvelope('slow p2p transfer', 1, 'slow-device'));
+    const total = 14;
+    const size = Math.ceil(wire.length / total);
+    const realNow = Date.now;
+    let offset = 0;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    try {
+      for (let index = 0; index < total; index++) {
+        await receive(
+          JSON.stringify({
+            payload: wire.slice(index * size, (index + 1) * size),
+            type: 'text',
+            metadata: {id: UUID.replace('6f', 'cf'), isFragmented: true, index, totalFragments: total},
+          }),
+        );
+        // Fifty seconds between fragments: within the idle limit for a
+        // partial transfer, but more than ten minutes from start to finish.
+        if (index < total - 1) offset += 50000;
+      }
+      expect(offset).toBeGreaterThan(10 * 60 * 1000);
+      await waitFor(() => bridge.copyTextToClipboard.mock.calls.length === 1);
+      expect(bridge.copyTextToClipboard).toHaveBeenCalledWith('slow p2p transfer');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('a late message is rejected with the clock notice', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realNow = Date.now;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 11 * 60 * 1000);
+    let wire;
+    try {
+      wire = JSON.stringify(await peerEnvelope('from a wrong clock', 1, 'skewed-device'));
+    } finally {
+      clock.mockRestore();
+    }
+    await receive(
+      JSON.stringify({
+        payload: wire,
+        type: 'text',
+        metadata: {id: UUID.replace('6f', 'df'), isFragmented: false, index: 0, totalFragments: 1},
+      }),
+    );
+    await waitFor(() => (flags.p2pStatusMessage || '').includes(CLOCK_SKEW_NOTICE));
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+    expect(bridge.copyTextToClipboard).not.toHaveBeenCalled();
   });
 });
 
