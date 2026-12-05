@@ -319,11 +319,24 @@ jobs:
         run: |
           # A tag push starts both workflows at once, so give its Publish run
           # time to appear. A manual rebuild may find only an earlier, finished
-          # run, or none.
+          # run, or none. A failed lookup is retried rather than read as "no
+          # run" (which would stop the wait early); after ten failures in a row
+          # the registry check below decides.
+          set -o pipefail
           start=$SECONDS
+          failures=0
           while :; do
-            runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow publish.yml --commit "$SHA" \
-              --limit 50 --json status,headBranch | jq --arg tag "$TAG" '[.[] | select(.headBranch == $tag)]')
+            if ! runs=$(gh run list -R "$GITHUB_REPOSITORY" --all --workflow publish.yml --commit "$SHA" \
+              --limit 50 --json status,headBranch | jq --arg tag "$TAG" '[.[] | select(.headBranch == $tag)]'); then
+              failures=$((failures + 1))
+              if [ "$failures" -ge 10 ]; then
+                echo "::warning::Could not list the Publish runs of $TAG; checking the registry as it is"
+                break
+              fi
+              sleep 30
+              continue
+            fi
+            failures=0
             total=$(jq length <<< "$runs")
             pending=$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")
             if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
