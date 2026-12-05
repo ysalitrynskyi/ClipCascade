@@ -17,7 +17,9 @@ name: Release
 # the server jar builds. Platform jobs do not hold back the rest (fail-fast:
 # false, and the release job runs on what succeeded); the notes then list each
 # missing file and why. Every file gets a SHA256SUMS line and a signed build
-# provenance attestation.
+# provenance attestation. The container image comes from publish.yml, which
+# runs on the same tag push with its own scan gate; the release waits for it
+# and lists the image as missing unless the registry has it for this commit.
 
 on:
   push:
@@ -289,11 +291,59 @@ jobs:
           path: dist/*.tar.xz
           if-no-files-found: error
 
+  # Waits for the Publish run of this tag and then looks the image up, so the
+  # notes never tell people to pull an image that a failed scan held back.
+  image:
+    name: Wait for the container image
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the Publish run of this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.tag.outputs.sha }}
+        run: |
+          # A tag push starts both workflows at once, so give its Publish run
+          # time to appear. A manual rebuild may find only an earlier, finished
+          # run, or none.
+          start=$SECONDS
+          while :; do
+            runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow publish.yml --commit "$SHA" \
+              --limit 50 --json status,headBranch | jq --arg tag "$TAG" '[.[] | select(.headBranch == $tag)]')
+            total=$(jq length <<< "$runs")
+            pending=$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")
+            if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
+              break
+            fi
+            if [ "$total" -eq 0 ] && [ $((SECONDS - start)) -gt 600 ]; then
+              echo "::warning::No Publish run of $TAG found for $SHA; checking the registry as it is"
+              break
+            fi
+            sleep 30
+          done
+      - name: Check the registry has the image of this commit
+        env:
+          SHA: ${{ needs.tag.outputs.sha }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -r .digest)
+          revision=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' \
+            | jq -r '.["linux/amd64"].config.Labels["org.opencontainers.image.revision"] // empty')
+          if [ "$revision" != "$SHA" ]; then
+            echo "::error::$image ($digest) was built from '$revision', not $SHA"
+            exit 1
+          fi
+          echo "$image is $digest, built from $SHA"
+
   release:
     name: Publish release
-    needs: [tag, tests, server, android, desktop, desktop-source]
+    needs: [tag, tests, server, android, desktop, desktop-source, image]
     # The tests and the server jar must pass. A failed platform job leaves its
-    # file out, and the notes say so.
+    # file out, and an image that was not found is not advertised; the notes
+    # say so.
     if: >-
       !cancelled()
       && needs.tag.result == 'success'
@@ -340,10 +390,12 @@ jobs:
           ANDROID: ${{ needs.android.result }}
           DESKTOP: ${{ needs.desktop.result }}
           DESKTOP_SOURCE: ${{ needs.desktop-source.result }}
+          IMAGE: ${{ needs.image.result }}
         run: |
           python3 scripts/release-notes.py --tag "$TAG" --dist dist --tag-repo . \
             --result "server=$SERVER" --result "android=$ANDROID" \
             --result "desktop=$DESKTOP" --result "desktop-source=$DESKTOP_SOURCE" \
+            --result "image=$IMAGE" \
             --output "$RUNNER_TEMP/notes.md"
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:

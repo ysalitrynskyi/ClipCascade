@@ -126,6 +126,24 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertNotIn("macOS desktop app (Apple silicon) —", notes)
         self.assertIn(self.RUN, notes)
 
+    def test_image_that_was_not_confirmed_is_listed_and_not_advertised(self):
+        for result, why in (("failure", "the `image` job failed"),
+                            ("skipped", "the `image` job did not run"),
+                            ("cancelled", "the `image` job was cancelled")):
+            with self.subTest(result=result):
+                notes = self.notes(self.ALL, results={"image": result})
+                self.assertIn("**Missing from this release:**", notes)
+                self.assertIn(f"- Container image — {why}.", notes)
+                self.assertNotIn("docker pull", notes)
+                self.assertNotIn("gh attestation verify oci://", notes)
+                self.assertIn("gh attestation verify <downloaded file>", notes)
+
+    def test_confirmed_image_is_advertised(self):
+        notes = self.notes(self.ALL, results={"image": "success"})
+        self.assertNotIn("Missing from this release", notes)
+        self.assertIn("docker pull ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
+        self.assertIn("gh attestation verify oci://ghcr.io/ysalitrynskyi/clipcascade:v3.5.1-hardened.2", notes)
+
     def test_debug_apk_is_labelled(self):
         files = [name for name in self.ALL if name != "ClipCascade.apk"] + ["ClipCascade-debug.apk"]
         notes = self.notes(files)
@@ -159,6 +177,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 "release-notes.py", "--tag", "v3.5.1-hardened.2", "--dist", str(dist),
                 "--result", "server=success", "--result", "android=success",
                 "--result", "desktop=failure", "--result", "desktop-source=skipped",
+                "--result", "image=success",
                 "--output", str(output), env=env,
             )
             self.assertEqual(result.returncode, 0, result.stderr)

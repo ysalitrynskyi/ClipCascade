@@ -12,8 +12,11 @@ Usage:
 
 --tag-repo is a checkout holding the tag (to read its message); --result
 passes each build job's result (success, failure, cancelled, skipped) so the
-missing-file lines can say what happened. GITHUB_REPOSITORY, GITHUB_SERVER_URL
-and GITHUB_RUN_ID, when set, name the repository and link the workflow run.
+missing-file lines can say what happened. The container image comes from
+another workflow: --result image=RESULT says whether it was found in the
+registry, and without it the image is assumed published. GITHUB_REPOSITORY,
+GITHUB_SERVER_URL and GITHUB_RUN_ID, when set, name the repository and link
+the workflow run.
 """
 
 from __future__ import annotations
@@ -59,19 +62,32 @@ def tag_message(repo: Path, tag: str) -> str:
     return f"{subject}\n\n{body}".strip()
 
 
+# The release job that waits for the image published by publish.yml.
+IMAGE_JOB = "image"
+
+
+def job_outcome(job: str, result: str, otherwise: str) -> str:
+    if result in ("failure", "cancelled"):
+        return f"the `{job}` job {'failed' if result == 'failure' else 'was cancelled'}"
+    if result == "skipped":
+        return f"the `{job}` job did not run"
+    return f"the `{job}` job {otherwise}"
+
+
+def image_published(results: dict[str, str]) -> bool:
+    return results.get(IMAGE_JOB, "success") == "success"
+
+
 def missing_assets(files: list[str], results: dict[str, str]) -> list[str]:
     lines = []
     for label, patterns, job in EXPECTED:
         if any(fnmatch(name, pattern) for name in files for pattern in patterns):
             continue
-        result = results.get(job, "")
-        if result in ("failure", "cancelled"):
-            why = f"the `{job}` job {'failed' if result == 'failure' else 'was cancelled'}"
-        elif result == "skipped":
-            why = f"the `{job}` job did not run"
-        else:
-            why = f"the `{job}` job produced no file"
+        why = job_outcome(job, results.get(job, ""), "produced no file")
         lines.append(f"- {label} — {why}.")
+    if not image_published(results):
+        why = job_outcome(IMAGE_JOB, results[IMAGE_JOB], "did not find it in the registry")
+        lines.append(f"- Container image — {why}.")
     return lines
 
 
@@ -99,11 +115,21 @@ def build_notes(
         f"for what differs from upstream, and [HARDENING_NEXT_STEPS.md]({base}/blob/main/HARDENING_NEXT_STEPS.md) "
         "for what is deliberately still open."
     )
+    published = image_published(results)
+    if published:
+        server = (
+            "Prebuilt multi-arch image (`linux/amd64` and `linux/arm64`), no build step:\n\n"
+            f"```\ndocker pull {image}:{tag}\n```\n\n"
+        )
+    else:
+        server = (
+            f"No container image for this tag was confirmed in the registry (see above), so "
+            f"`{image}:{tag}` may not exist. Keep the image you run until it does.\n\n"
+        )
     parts.append(
         "### Server\n\n"
-        "Prebuilt multi-arch image (`linux/amd64` and `linux/arm64`), no build step:\n\n"
-        f"```\ndocker pull {image}:{tag}\n```\n\n"
-        "The jar below is for bare-metal installs. Migrating an existing deployment? Read "
+        + server
+        + "The jar below is for bare-metal installs. Migrating an existing deployment? Read "
         f"[docs/MIGRATE_EXISTING_DOCKER.md]({base}/blob/main/docs/MIGRATE_EXISTING_DOCKER.md) "
         "first: the volume needs a `chown` and the H2 password must match."
     )
@@ -113,15 +139,18 @@ def build_notes(
         "the fix that makes it work over the default transport is client-side, so an upstream "
         "client will not sync against a server from this fork."
     )
+    verify_image = f"gh attestation verify oci://{image}:{tag} -R {repository}\n" if published else ""
     parts.append(
         "### Verify the downloads\n\n"
         "Every file is listed in `SHA256SUMS` and has a signed build provenance attestation "
-        "from this repository's release workflow, and so does the image:\n\n"
+        "from this repository's release workflow"
+        + (", and so does the image" if published else "")
+        + ":\n\n"
         "```\n"
         "sha256sum -c SHA256SUMS --ignore-missing\n"
         f"gh attestation verify <downloaded file> -R {repository}\n"
-        f"gh attestation verify oci://{image}:{tag} -R {repository}\n"
-        "```"
+        + verify_image
+        + "```"
     )
     if "ClipCascade-debug.apk" in files:
         parts.append(DEBUG_APK_NOTE)
