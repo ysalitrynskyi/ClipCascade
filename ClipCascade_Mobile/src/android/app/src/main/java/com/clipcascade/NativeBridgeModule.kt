@@ -43,7 +43,10 @@ import android.util.Base64OutputStream
 class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
     companion object {
-        private const val MAX_CLIPBOARD_IMAGE_PIXELS = 40_000_000L
+        // A decoded bitmap takes four bytes per pixel, so this is about 64 MB.
+        // Larger images are downsampled; a higher cap can exhaust the heap of
+        // a low-memory phone on an image well under the transfer size limit.
+        private const val MAX_CLIPBOARD_IMAGE_PIXELS = 16_000_000L
 
         // Shared across module reloads: startup cleanup must also protect files
         // owned by another live module in this process, including finished streams.
@@ -253,13 +256,13 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
         promise.resolve(null)
     }
 
-    @ReactMethod
     // "capture" once a buffered tile request may be sent, "expired" when it
     // waited too long, "" otherwise. A fresh request stays buffered while
     // the caller is not ready.
     @ReactMethod(isBlockingSynchronousMethod = true)
     fun takePendingCaptureSync(ready: Boolean): String = PendingCapture.take(ready)
 
+    @ReactMethod
     fun clearCookies(promise: Promise) {
         // The callback requires a Looper. Do not start login until removal finishes.
         UiThreadUtil.runOnUiThread {
@@ -570,7 +573,11 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
-    fun convertAnySupportedImageToPng(imageBytes: ByteArray): ByteArray? {
+    /**
+     * Decode any supported image, downsampled to the pixel cap.
+     * Returns null when the bytes are not an image. The caller recycles the bitmap.
+     */
+    private fun decodeClipboardImage(imageBytes: ByteArray): Bitmap? {
         // A small compressed image can declare huge dimensions. Read the header
         // first and downsample anything above the pixel cap before allocating.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -583,15 +590,7 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         // The data might be corrupted or in an unsupported format
-        val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options) ?: return null
-
-        return try {
-            val outputStream = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-            outputStream.toByteArray()
-        } finally {
-            bitmap.recycle()
-        }
+        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
     }
 
     private fun writeAndroidClipboard(clipData: ClipData, contentType: String, promise: Promise) {
@@ -650,28 +649,36 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
     @ReactMethod
     fun copyBase64ImageToClipboardUsingCache(base64String: String, promise: Promise) {
         val generation = clipboardReadGeneration.get()
+        var cacheFile: File? = null
         try {
             // Clear existing cached images to prevent accumulation
             clearImageCacheInternal()
 
-            // Validate and convert to png
-            val imageBytes = convertAnySupportedImageToPng(Base64.decode(base64String, Base64.DEFAULT))
-            if (imageBytes == null) {
+            // Validate the image before anything is written
+            val bitmap = decodeClipboardImage(Base64.decode(base64String, Base64.DEFAULT))
+            if (bitmap == null) {
                 promise.reject("INVALID_IMAGE", "The provided bytes do not represent a valid image.")
                 return
             }
             if (generation != clipboardReadGeneration.get()) {
+                bitmap.recycle()
                 promise.reject("CLIPBOARD_SUPERSEDED", "Clipboard superseded")
                 return
             }
 
             // Create a unique file in the cache directory
             val fileName = "clipboard_image_${System.currentTimeMillis()}.png"
-            val cacheFile = File(reactApplicationContext.cacheDir, fileName)
+            cacheFile = File(reactApplicationContext.cacheDir, fileName)
 
-            // Use a FileOutputStream to write the byte array
-            FileOutputStream(cacheFile).use { output ->
-                output.write(imageBytes)
+            // Encode straight into the file, so the PNG is never held in memory.
+            try {
+                FileOutputStream(cacheFile).use { output ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        throw IOException("The image could not be encoded")
+                    }
+                }
+            } finally {
+                bitmap.recycle()
             }
 
             // Convert file path to a content URI via FileProvider
@@ -689,7 +696,16 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
             writeAndroidClipboard(clipData, "image", promise)
 
         } catch (e: Exception) {
+            cacheFile?.delete()
             promise.reject("IMAGE_PREPARATION_ERROR", "Could not prepare the image for the clipboard: ${e.message}", e)
+        } catch (e: OutOfMemoryError) {
+            // Decoding or encoding ran out of heap. Report it instead of
+            // letting the error take the app down.
+            cacheFile?.delete()
+            promise.reject(
+                "IMAGE_TOO_LARGE",
+                "This image is too large for this device's memory, so it was not copied to the clipboard.",
+            )
         }
     }
 
