@@ -14,6 +14,9 @@ class RequestManager:
 
     def __init__(self, config: Config):
         self.config = config
+        # True when the last login() reached the server and the server refused
+        # the user name or password, as opposed to a failure to reach it.
+        self.login_rejected = False
 
     def _verify(self):
         return requests_verify_arg(self.config)
@@ -41,6 +44,7 @@ class RequestManager:
         return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
 
     def login(self) -> tuple[bool, str, dict]:
+        self.login_rejected = False
         try:
             server_url = self._server_url()
             login_url = server_url + LOGIN_URL
@@ -109,6 +113,11 @@ class RequestManager:
                 cookie = session.cookies.get_dict()
                 logging.info(f"Login successful: {response.status_code}")
                 return True, "Login successful", cookie
+            # A redirect back to the login page, a "bad credentials" page or
+            # an authentication status is the server refusing this login.
+            self.login_rejected = (
+                response.is_redirect or response.status_code in (200, 401, 403)
+            )
             msg = f"Login failed: {response.status_code}"
             logging.error(msg)
             return False, msg, None

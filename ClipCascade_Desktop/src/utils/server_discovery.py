@@ -1,10 +1,29 @@
 """Refresh transport settings without changing the authentication session."""
 import json
+from urllib.parse import urljoin, urlsplit
 
 from core.config import Config
-from core.constants import MAX_SIZE, WEBSOCKET_ENDPOINT, WEBSOCKET_ENDPOINT_P2P
+from core.constants import LOGIN_URL, MAX_SIZE, WEBSOCKET_ENDPOINT, WEBSOCKET_ENDPOINT_P2P
 
 _LIMIT = "max_clipboard_size_local_limit_bytes"
+
+
+class SessionExpiredError(Exception):
+    """The server no longer accepts the saved session cookie."""
+
+
+def _redirects_to_login(response, url):
+    """
+    True when an authenticated endpoint answers with a redirect to the login
+    page, which is how the server says the session cookie is not valid.
+    Redirects are never followed, so this is only read, not acted on.
+    """
+    if getattr(response, "status_code", None) not in (301, 302, 303, 307, 308):
+        return False
+    location = (getattr(response, "headers", None) or {}).get("Location")
+    if not isinstance(location, str):
+        return False
+    return urlsplit(urljoin(url, location)).path.rstrip("/").endswith(LOGIN_URL)
 
 
 def discover_server(config, request_manager):
@@ -16,12 +35,21 @@ def discover_server(config, request_manager):
     server_url = Config.normalize_server_url(data["server_url"])
 
     def fetch(path):
-        response = request_manager.get(
-            url=server_url + path,
-            headers={"Cookie": request_manager.format_cookie(data["cookie"]),
-                     "Cache-Control": "no-cache"},
-            verify=request_manager._verify(), timeout=10,
-        )
+        try:
+            response = request_manager.get(
+                url=server_url + path,
+                headers={"Cookie": request_manager.format_cookie(data["cookie"]),
+                         "Cache-Control": "no-cache"},
+                verify=request_manager._verify(), timeout=10,
+            )
+        except Exception as error:
+            if getattr(getattr(error, "response", None), "status_code", None) in (401, 403):
+                raise SessionExpiredError(
+                    f"The server refused the saved session at {path}"
+                ) from error
+            raise
+        if _redirects_to_login(response, server_url + path):
+            raise SessionExpiredError(f"The server asked for a new login at {path}")
         try:
             result = response.json()
         except json.JSONDecodeError as error:

@@ -345,6 +345,8 @@ class TaskbarPanel:
             return "Stopped", "🔴"
         if self.ws_interface is not None and self.ws_interface.is_connected:
             return "Connected", "🟢"
+        if getattr(self.ws_interface, "signed_out", False):
+            return "Signed out", "🔴"
         if self.ws_interface is not None and self.ws_interface.disconnected:
             return "Disconnected", "🔴"
         return "Reconnecting…", "🔴"
