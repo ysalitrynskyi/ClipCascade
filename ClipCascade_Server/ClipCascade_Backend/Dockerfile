@@ -2,7 +2,9 @@
 #  Eclipse Temurin as the base image
 #  amd64, arm64v8, ppc64le, s390x
 # -------------------------
-FROM eclipse-temurin:21-jre-jammy
+# Pinned by digest so the image scanned in CI is the image that is pushed;
+# Dependabot moves the digest when the tag is rebuilt.
+FROM eclipse-temurin:21-jre-jammy@sha256:a1f290685211bdddc1bae17d9de360807e6e2c21db84111d9420416786905e9c
 
 RUN groupadd --system --gid 10001 clipcascade \
     && useradd --system --uid 10001 --gid clipcascade --home-dir /nonexistent --shell /usr/sbin/nologin clipcascade \

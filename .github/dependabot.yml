@@ -17,3 +17,19 @@ updates:
         update-types:
           - minor
           - patch
+
+  # The server image's base is pinned by digest in its Dockerfile; this moves
+  # the digest (and the tag, within Java 21) when Eclipse Temurin publishes a
+  # rebuilt image, so operating-system fixes are not left behind.
+  - package-ecosystem: docker
+    directory: /ClipCascade_Server/ClipCascade_Backend
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: server
+    ignore:
+      - dependency-name: eclipse-temurin
+        update-types:
+          - version-update:semver-major
