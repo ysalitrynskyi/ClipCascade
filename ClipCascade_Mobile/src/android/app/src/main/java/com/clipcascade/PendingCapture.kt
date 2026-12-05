@@ -20,6 +20,7 @@ object PendingCapture {
     const val EXPIRED = "expired"
 
     private const val TIMEOUT_MS = 60_000L
+    private const val FORGOTTEN_MS = 2 * TIMEOUT_MS
     private var requestedAt: Long? = null
 
     @Synchronized
@@ -34,9 +35,13 @@ object PendingCapture {
     @Synchronized
     fun take(ready: Boolean): String {
         val at = requestedAt ?: return NONE
-        if (SystemClock.elapsedRealtime() - at >= TIMEOUT_MS) {
+        val age = SystemClock.elapsedRealtime() - at
+        if (age >= TIMEOUT_MS) {
             requestedAt = null
-            return EXPIRED
+            // A running sync service polls far more often than this, so a
+            // request this old was made while sync was off. Reporting it when
+            // sync next starts would describe a tap the user has long forgotten.
+            return if (age >= FORGOTTEN_MS) NONE else EXPIRED
         }
         if (!ready) return NONE
         requestedAt = null
