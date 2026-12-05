@@ -213,13 +213,18 @@ jobs:
           packages: platform-tools
       # gradle.properties is gitignored (it holds the upload-key passwords for
       # release builds), so a fresh checkout has none and app/build.gradle fails
-      # at configuration time on `hermesEnabled`. Debug builds need no secrets.
+      # at configuration time on `hermesEnabled`.
       - name: Provide gradle.properties
         run: cp gradle.properties.example gradle.properties
-      - name: Assemble debug APK
+      # The build a release ships when no upload key is configured: a release
+      # build signed with the debug key. It bundles the JavaScript, so bundling
+      # errors and release-only lint checks fail here rather than at tag time.
+      - name: Assemble release APK
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease -PsignReleaseWithDebugKey=true --no-daemon
+          apk=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          unzip -l "$apk" | grep -q 'assets/index.android.bundle'
 
   desktop:
     runs-on: ubuntu-latest

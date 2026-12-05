@@ -45,7 +45,9 @@ A tag can be moved; a digest cannot. For production, set
 ## Android
 
 The release workflow signs the APK when the `release` environment holds an upload keystore.
-Without one it attaches a debug-signed `ClipCascade-debug.apk`, and the release notes say so.
+Without one it attaches `ClipCascade-debug.apk`, and the release notes say so: still a release
+build (JavaScript bundled, not debuggable), only signed with the debug key. A debug build would
+not do: it carries no JavaScript and starts only next to a Metro development server.
 
 Local builds read the signing settings as Gradle properties, under the names
 `android/app/build.gradle` uses. Put them in `~/.gradle/gradle.properties`, never in the
@@ -58,7 +60,8 @@ MYAPP_UPLOAD_KEY_ALIAS=...
 MYAPP_UPLOAD_KEY_PASSWORD=...
 ```
 
-Without these properties the release APK is not signed.
+Without these properties the release APK is not signed. To build what the workflow attaches
+without a key, run `./gradlew assembleRelease -PsignReleaseWithDebugKey=true`.
 
 For CI, add these secrets to the `release` environment (**Settings → Environments → release**;
 the first release run creates the environment if it does not exist yet):

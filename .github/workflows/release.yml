@@ -144,9 +144,10 @@ jobs:
 
       # Release signing needs a keystore this repository does not carry. With
       # the secrets configured the workflow produces a signed release APK;
-      # without them it produces a debug-signed APK, which installs fine and is
-      # labelled as such on the release rather than being silently absent.
-      # The keystore goes to the runner's temp directory, outside the checkout.
+      # without them it produces a release build signed with the debug key,
+      # which installs fine and is labelled as such on the release rather than
+      # being silently absent. The keystore goes to the runner's temp
+      # directory, outside the checkout.
       - name: Decode upload keystore (if configured)
         id: keystore
         env:
@@ -177,15 +178,20 @@ jobs:
           ./gradlew assembleRelease --no-daemon
           find app/build/outputs/apk/release -name "*.apk" -exec cp {} ClipCascade.apk \;
           ls -la ClipCascade.apk
+          unzip -l ClipCascade.apk | grep -q 'assets/index.android.bundle'
 
+      # A release build, not a debug one: a debug build carries no JavaScript
+      # (it expects a Metro server, so it shows only an error on a phone) and
+      # is debuggable. The check below fails the job if the bundle is missing.
       - name: Build debug-signed APK
         if: steps.keystore.outputs.signed != 'true'
         working-directory: ClipCascade_Mobile/src/android
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
-          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} ClipCascade-debug.apk \;
+          ./gradlew assembleRelease -PsignReleaseWithDebugKey=true --no-daemon
+          find app/build/outputs/apk/release -name "*.apk" -exec cp {} ClipCascade-debug.apk \;
           ls -la ClipCascade-debug.apk
+          unzip -l ClipCascade-debug.apk | grep -q 'assets/index.android.bundle'
 
       - name: Remove the keystore
         if: always()

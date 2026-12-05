@@ -39,8 +39,9 @@ EXPECTED = (
 
 DEBUG_APK_NOTE = (
     "> The Android APK is **debug-signed**: no release signing key was available to this "
-    "build. It installs normally, but you may need to allow installation from unknown "
-    "sources, and it cannot be installed over a differently signed build."
+    "build. It is a release build and installs normally, but you may need to allow "
+    "installation from unknown sources, and it cannot be installed over a differently "
+    "signed build."
 )
 
 
