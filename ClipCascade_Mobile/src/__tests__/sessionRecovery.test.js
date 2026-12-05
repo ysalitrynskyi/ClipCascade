@@ -137,7 +137,22 @@ describe('detecting a dead session during discovery', () => {
   });
 
   test.each([
+    ['https://clip.example.com:443', 'https://clip.example.com/login'],
+    ['https://clip.example.com', 'https://clip.example.com:443/login'],
+    ['http://10.0.0.5:80', 'http://10.0.0.5/login?expired'],
+    ['https://clip.example.com', 'HTTPS://CLIP.EXAMPLE.COM/login'],
+  ])('saved as %s, redirected to %s: a dead session', async (url, finalUrl) => {
+    const fetchRequest = async () => text(LOGIN_PAGE, {url: finalUrl});
+    await expect(
+      discoverServer({server_url: url}, fetchRequest),
+    ).rejects.toMatchObject({sessionExpired: true});
+  });
+
+  test.each([
     ['a server error', {ok: false, status: 500, url: SERVER + '/server-mode'}],
+    ['the login page on another port', {ok: true, status: 200, url: SERVER + ':8443/login'}],
+    ['the login page over the other scheme', {ok: true, status: 200, url: 'http://clip.example.com/login'}],
+    ['a login page under another path', {ok: true, status: 200, url: SERVER + '/app/login'}],
     ['an HTML page from somewhere else', {ok: true, status: 200, url: 'https://portal.example.net/login'}],
     ['a page that only starts like the login path', {ok: true, status: 200, url: SERVER + '/login-help'}],
   ])('%s is not a dead session', async (_name, response) => {
