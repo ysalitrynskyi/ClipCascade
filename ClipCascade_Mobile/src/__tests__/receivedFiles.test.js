@@ -40,6 +40,11 @@ describe('sanitizeFileName', () => {
     ['é'.repeat(300) + '.txt', 'é'.repeat(125) + '.txt'],
     ['a'.repeat(300), 'a'.repeat(255)],
     ['a'.repeat(300) + '.verylongextension123', 'a'.repeat(255)],
+    // Shortening leaves a device name, which is then made safe like any other.
+    ['CON' + ' '.repeat(250) + '日本', '_CON'],
+    ['aux' + ' '.repeat(246) + '日本.txt', '_aux.txt'],
+    // Only ASCII letters are compared without regard to case.
+    ['conın$.txt', 'conın$.txt'],
   ];
 
   test.each(SHARED)('%j -> %j', (input, expected) => {
@@ -234,6 +239,16 @@ describe('planReceivedFileNames', () => {
     expect(bytes(second)).toBe(255);
   });
 
+  test('a name whose only dot is near the start is numbered within the limit', () => {
+    // The text after the dot is too long to be an extension, as on desktop.
+    for (const name of ['a.' + 'b'.repeat(253), 'Mr. ' + 'x'.repeat(251)]) {
+      const [first, second] = planReceivedFileNames([name, name]);
+      expect(first).toBe(name);
+      expect(bytes(second)).toBe(255);
+      expect(second.endsWith('(1)')).toBe(true);
+    }
+  });
+
   test('non-string entries in the folder listing are ignored', () => {
     expect(planReceivedFileNames(['a'], [null, 7, undefined, 'b'])).toEqual(['a']);
   });
@@ -252,6 +267,20 @@ describe('planReceivedFileNames', () => {
     const planned = planReceivedFileNames(names, existing);
     expect(new Set(planned.map(name => name.toLowerCase())).size).toBe(1000);
     // Each candidate is one set lookup; a per-file listing would be far slower.
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test('earlier numbered copies in the folder are skipped once, not per file', () => {
+    const existing = ['image.jpg'];
+    for (let i = 1; i <= 20000; i++) {
+      existing.push(`image(${i}).jpg`);
+    }
+    const names = Array.from({length: 1000}, () => 'image.jpg');
+    const started = Date.now();
+    const planned = planReceivedFileNames(names, existing);
+    expect(planned[0]).toBe('image(20001).jpg');
+    expect(planned[999]).toBe('image(21000).jpg');
+    // Counting from 1 again for every file takes several seconds here.
     expect(Date.now() - started).toBeLessThan(2000);
   });
 });

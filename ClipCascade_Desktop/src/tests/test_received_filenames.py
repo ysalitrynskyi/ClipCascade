@@ -37,6 +37,11 @@ VECTORS = [
     ("é" * 300 + ".txt", "é" * 125 + ".txt"),
     ("a" * 300, "a" * 255),
     ("a" * 300 + ".verylongextension123", "a" * 255),
+    # Shortening leaves a device name, which is then made safe like any other.
+    ("CON" + " " * 250 + "日本", "_CON"),
+    ("aux" + " " * 246 + "日本.txt", "_aux.txt"),
+    # Only ASCII letters are compared without regard to case.
+    ("conın$.txt", "conın$.txt"),
 ]
 
 

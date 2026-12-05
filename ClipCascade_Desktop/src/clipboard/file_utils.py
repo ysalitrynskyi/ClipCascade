@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import string
 from urllib.parse import unquote, urlsplit
 
 MAX_FILENAME_BYTES = 255
@@ -11,6 +12,9 @@ _RESERVED_DEVICE_NAMES = frozenset(
     ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
     + [prefix + digit for prefix in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"]
 )
+# Only ASCII letters compare without regard to case, as on mobile: str.upper()
+# would also turn a dotless "ı" into "I" and so make "conın$" a device name.
+_ASCII_UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
 # Path and stream separators, the characters Windows forbids in a name, and
 # control characters. C1 controls and lone surrogates are included: the first
 # can drive a terminal that prints the name, the second cannot be encoded for
@@ -28,6 +32,11 @@ def _strip_edges(name):
         if stripped == name:
             return name
         name = stripped
+
+
+def _is_reserved(name):
+    """A Windows device name; spaces before the first dot are ignored, as Windows does."""
+    return name.split(".", 1)[0].rstrip(" ").translate(_ASCII_UPPER) in _RESERVED_DEVICE_NAMES
 
 
 def _cut(text, limit):
@@ -66,10 +75,13 @@ def sanitize_filename(filename):
     name = _UNSAFE_CHARACTERS.sub("_", str(filename))
     name = _FORMAT_CONTROLS.sub("", name)
     name = _strip_edges(name) or "file"
-    if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_NAMES:
+    if _is_reserved(name):
         name = "_" + name
     if len(name.encode("utf-8")) > MAX_FILENAME_BYTES:
         name = fit_filename(*split_extension(name))
+        # Shortening can leave a reserved name behind: "CON", spaces, then more.
+        if _is_reserved(name):
+            name = "_" + name
     return name
 
 

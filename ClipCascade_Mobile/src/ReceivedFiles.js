@@ -86,41 +86,56 @@ export function sanitizeFileName(name) {
   if (safe === '') {
     return FALLBACK_NAME;
   }
-  // Windows ignores spaces before the first dot when it resolves a device
-  // name, so "CON .txt" is the console too.
-  const firstDot = safe.indexOf('.');
-  const base = firstDot === -1 ? safe : safe.slice(0, firstDot);
-  if (RESERVED.test(base.replace(/ +$/, ''))) {
+  if (isReservedName(safe)) {
     safe = '_' + safe;
   }
   if (utf8ByteLength(safe) > MAX_FILE_NAME_BYTES) {
-    // Keep a short extension; one too long to be a real extension is treated
-    // as part of the name.
-    const lastDot = safe.lastIndexOf('.');
-    let extension = lastDot > 0 ? safe.slice(lastDot) : '';
-    if (utf8ByteLength(extension) > MAX_EXTENSION_BYTES) {
-      extension = '';
+    safe = fitName(...splitExtension(safe));
+    // Shortening can leave a reserved name behind: "CON", spaces, then more.
+    if (isReservedName(safe)) {
+      safe = '_' + safe;
     }
-    const stem = trimName(
-      truncateToBytes(
-        extension ? safe.slice(0, lastDot) : safe,
-        MAX_FILE_NAME_BYTES - utf8ByteLength(extension),
-      ),
-    );
-    safe = (stem === '' ? FALLBACK_NAME : stem) + extension;
   }
   return safe;
 }
 
-// "name(1).ext", shortened if the suffix would push it past the byte limit.
-function numberedName(name, number) {
+// Windows ignores spaces before the first dot when it resolves a device
+// name, so "CON .txt" is the console too.
+function isReservedName(name) {
+  const firstDot = name.indexOf('.');
+  const base = firstDot === -1 ? name : name.slice(0, firstDot);
+  return RESERVED.test(base.replace(/ +$/, ''));
+}
+
+// A short final extension, and the rest. A leading dot, or an extension too
+// long to be a real one, is part of the name.
+function splitExtension(name) {
   const lastDot = name.lastIndexOf('.');
-  const stem = lastDot > 0 ? name.slice(0, lastDot) : name;
-  const extension = lastDot > 0 ? name.slice(lastDot) : '';
-  const suffix = `(${number})`;
+  if (
+    lastDot > 0 &&
+    utf8ByteLength(name.slice(lastDot)) <= MAX_EXTENSION_BYTES
+  ) {
+    return [name.slice(0, lastDot), name.slice(lastDot)];
+  }
+  return [name, ''];
+}
+
+// stem + suffix + extension, with the stem shortened to keep the whole
+// within the byte limit.
+function fitName(stem, extension, suffix = '') {
   const room =
     MAX_FILE_NAME_BYTES - utf8ByteLength(suffix) - utf8ByteLength(extension);
-  return truncateToBytes(stem, Math.max(room, 1)) + suffix + extension;
+  let fitted = stem;
+  if (utf8ByteLength(stem) > room) {
+    fitted = trimName(truncateToBytes(stem, room)) || FALLBACK_NAME;
+  }
+  return fitted + suffix + extension;
+}
+
+// "name(1).ext", shortened if the suffix would push it past the byte limit.
+function numberedName(name, number) {
+  const [stem, extension] = splitExtension(name);
+  return fitName(stem, extension, `(${number})`);
 }
 
 /**
@@ -176,11 +191,21 @@ export function planReceivedFileNames(names, existingNames = []) {
       used.add(existing.toLowerCase());
     }
   }
+  // The next number to try for each name, so that many files with the same
+  // name, or a folder full of earlier numbered copies, cost linear time.
+  const nextNumber = new Map();
   return names.map(name => {
     const safe = sanitizeFileName(name);
     let candidate = safe;
-    for (let number = 1; used.has(candidate.toLowerCase()); number++) {
+    if (used.has(candidate.toLowerCase())) {
+      const key = safe.toLowerCase();
+      let number = nextNumber.get(key) || 1;
       candidate = numberedName(safe, number);
+      while (used.has(candidate.toLowerCase())) {
+        number++;
+        candidate = numberedName(safe, number);
+      }
+      nextNumber.set(key, number + 1);
     }
     used.add(candidate.toLowerCase());
     return candidate;
