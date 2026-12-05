@@ -253,6 +253,42 @@ jobs:
             -f json -o "$RUNNER_TEMP/pip-audit.json" || true
           python ../../scripts/pip-audit-gate.py "$RUNNER_TEMP/pip-audit.json"
 
+  # The Windows and macOS apps are frozen from their own requirement files,
+  # which pip can only resolve on those systems, so audit them there.
+  desktop-audit:
+    name: Desktop dependency audit (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+            requirements: requirements_win.txt
+          - os: macos-latest
+            label: macos
+            requirements: requirements_mac.txt
+    defaults:
+      run:
+        working-directory: ClipCascade_Desktop/src
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Dependency audit (pip)
+        env:
+          REQUIREMENTS: ${{ matrix.requirements }}
+        run: |
+          python -m pip install pip-audit==2.10.1
+          python -m pip_audit -r "$REQUIREMENTS" --strict --progress-spinner off \
+            -f json -o "$RUNNER_TEMP/pip-audit.json" || true
+          python ../../scripts/pip-audit-gate.py "$RUNNER_TEMP/pip-audit.json"
+
   container-scan:
     runs-on: ubuntu-latest
     needs: server
