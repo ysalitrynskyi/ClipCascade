@@ -53,6 +53,12 @@ services:
       # this if you do not want to sign in again daily.
       - CC_SESSION_TIMEOUT=${CC_SESSION_TIMEOUT:-1440m}
 
+      # Reverse proxy only. Both are empty unless set in .env, which trusts no
+      # proxy: forwarding headers are ignored and the socket peer is the client.
+      # A direct Tailscale bind needs neither.
+      - CC_TRUSTED_PROXY_CIDRS=${CC_TRUSTED_PROXY_CIDRS:-}
+      - CC_FORWARDED_HEADER=${CC_FORWARDED_HEADER:-}
+
       - TZ=${TZ:-UTC}
       - JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS:--Xmx2g -Xms512m}
 
