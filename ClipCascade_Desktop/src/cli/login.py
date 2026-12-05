@@ -15,6 +15,9 @@ class LoginForm:
         on_quit_callback=None,
     ):
         self.config = config
+        # The form edits the saved settings. A size limit that only applied to
+        # the last connection attempt must not be shown or saved as the user's.
+        self.config.clear_runtime_override("max_clipboard_size_local_limit_bytes")
         self.on_login_callback = on_login_callback
         self.on_quit_callback = on_quit_callback
 

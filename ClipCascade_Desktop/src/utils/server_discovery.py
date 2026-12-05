@@ -4,6 +4,8 @@ import json
 from core.config import Config
 from core.constants import MAX_SIZE, WEBSOCKET_ENDPOINT, WEBSOCKET_ENDPOINT_P2P
 
+_LIMIT = "max_clipboard_size_local_limit_bytes"
+
 
 def discover_server(config, request_manager):
     data = config.data
@@ -52,10 +54,6 @@ def discover_server(config, request_manager):
         if not isinstance(stun, str):
             raise ValueError("Invalid server STUN URL")
         settings.update(stun_url=stun, maxsize=-1)
-        if data.get("max_clipboard_size_local_limit_bytes") is None:
-            # P2P has no server-side size limit, so an unlimited local limit
-            # would leave inbound transfers unbounded.
-            settings["max_clipboard_size_local_limit_bytes"] = MAX_SIZE
         endpoint = WEBSOCKET_ENDPOINT_P2P
     else:
         limit = fetch("/max-size")["maxsize"]
@@ -66,3 +64,22 @@ def discover_server(config, request_manager):
     settings["websocket_url"] = Config.convert_to_websocket_url(server_url, endpoint)
     # Publish only after every required request succeeds.
     data.update(settings)
+    _bound_local_limit(config, mode == "P2P")
+
+
+def _bound_local_limit(config, bounded):
+    """
+    P2P has no server-side size limit, so an unlimited local limit would leave
+    inbound transfers unbounded. While the server is in P2P mode a bound is
+    used in its place for this run only: the user's "no local limit" setting
+    stays saved and applies again once the server is back in P2S mode.
+    """
+    override = getattr(config, "apply_runtime_override", None)
+    if override is None:
+        # A bare settings holder without saved state.
+        if bounded and config.data.get(_LIMIT) is None:
+            config.data[_LIMIT] = MAX_SIZE
+    elif bounded and config.saved_value(_LIMIT) is None:
+        override(_LIMIT, MAX_SIZE)
+    else:
+        config.clear_runtime_override(_LIMIT)
