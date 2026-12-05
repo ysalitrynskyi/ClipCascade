@@ -67,6 +67,15 @@ jobs:
       # unvalidated, so a typo in either only surfaced on the live server.
       - run: docker compose -f docker-compose.migrate-from-latest.yml --env-file .env.migrate.example config --quiet
       - run: CLIPCASCADE_IMAGE=clipcascade:test CC_INITIAL_ADMIN_PASSWORD=dummy CC_SERVER_DB_PASSWORD="dummy-file dummy-user" CC_ALLOWED_ORIGINS=http://100.64.0.1:8080 CC_BIND_ADDRESS=100.64.0.1 docker compose -f docker-compose.yml -f docker-compose.tailscale.yml config --quiet
+      # The README Quick start runs this file with a copy of its example .env.
+      # It must render, and publish once, on CC_BIND_ADDRESS only.
+      - name: Tailscale GHCR file publishes only on CC_BIND_ADDRESS
+        run: |
+          rendered=$(docker compose -f docker-compose.tailscale-ghcr.yml \
+            --env-file .env.tailscale-ghcr.example config --format json)
+          ports=$(echo "$rendered" | jq -c '[.services[] | (.ports // [])[]]')
+          echo "$ports" | jq -e 'length == 1 and .[0].host_ip == "100.64.0.1" and .[0].target == 8080' >/dev/null \
+            || { echo "expected one binding on 100.64.0.1:8080, got: $ports"; exit 1; }
       # Compose merges `ports` by appending, so an overlay that re-declares a
       # port leaves the base binding live too. Assert exactly one binding, on
       # the address we asked for.
