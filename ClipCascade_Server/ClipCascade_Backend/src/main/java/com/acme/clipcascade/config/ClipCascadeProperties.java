@@ -3,6 +3,8 @@ package com.acme.clipcascade.config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 
+import com.acme.clipcascade.utils.IpAddressResolver;
+
 import jakarta.annotation.PostConstruct;
 
 @Configuration
@@ -290,6 +292,25 @@ public class ClipCascadeProperties {
 
     @Value("${CC_UPDATE_CHECK_ENABLED:true}")
     private boolean updateCheckEnabled;
+
+    /*
+     * Reverse proxies whose X-Forwarded-For entries are trusted, as a
+     * comma-separated list of addresses or CIDRs (default: none, so forwarding
+     * headers are ignored and the socket peer is the client address).
+     */
+    @Value("${CC_TRUSTED_PROXY_CIDRS:}")
+    private String trustedProxyCidrs;
+
+    /*
+     * The forwarding header read from a trusted proxy (default: X-Forwarded-For)
+     */
+    @Value("${CC_FORWARDED_HEADER:}")
+    private String forwardedHeader;
+
+    @PostConstruct
+    void applyProxySettings() {
+        IpAddressResolver.configure(trustedProxyCidrs, forwardedHeader);
+    }
 
     @PostConstruct
     void validateRequiredSecrets() {
