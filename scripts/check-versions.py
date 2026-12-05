@@ -51,7 +51,8 @@ def main() -> int:
     if not search(server, rf'APP_VERSION\s*=\s*"{re.escape(versions["server"])}"'):
         errors.append(f"ServerConstants.APP_VERSION does not match server={versions['server']}")
 
-    # The same anchors the release tooling uses to rewrite these constants.
+    # One APP_VERSION per platform branch of constants.py, found by the branch
+    # that precedes it.
     constants = ROOT / "ClipCascade_Desktop/src/core/constants.py"
     desktop_patterns = {
         "windows": r'if PLATFORM == WINDOWS:\s*\n\s*APP_VERSION\s*=\s*"([^"]+)"',
