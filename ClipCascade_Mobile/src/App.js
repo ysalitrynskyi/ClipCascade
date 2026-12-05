@@ -70,6 +70,11 @@ import {
   waitForPreferenceWrites,
 } from './DevicePreferences';
 
+// An Error's message without the "Error: " that String(error) adds, so a
+// message shown after our own "Error: " prefix does not say it twice.
+const errorText = error =>
+  error instanceof Error ? error.message : String(error);
+
 const isCancel = error =>
   isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED;
 
@@ -720,7 +725,7 @@ export default function App() {
       if (error.name === 'AbortError') {
         return [false, 'Error: Request timed out', data_s];
       }
-      return [false, 'Error: ' + error, data_s];
+      return [false, 'Error: ' + errorText(error), data_s];
     }
   };
 
@@ -772,7 +777,7 @@ export default function App() {
         if (error.name === 'AbortError') {
           setWsPageMessage('❌ Error: Request timed out');
         } else {
-          setWsPageMessage('❌ Error: ' + error);
+          setWsPageMessage('❌ Error: ' + errorText(error));
         }
       }
 
@@ -890,7 +895,7 @@ export default function App() {
       }
     } catch (error) {
       setWsIsRunning((await getDataFromAsyncStorage('wsIsRunning')) || 'false');
-      setWsPageMessage('❌ Error: ' + error);
+      setWsPageMessage('❌ Error: ' + errorText(error));
     } finally {
       try {
         await setDataInAsyncStorage('enableWSButton', 'true');
@@ -986,7 +991,7 @@ export default function App() {
           });
       }
     } catch (e) {
-      setLoginStatusMessage('❌ Error: ' + e);
+      setLoginStatusMessage('❌ Error: ' + errorText(e));
     }
   };
 
@@ -1138,7 +1143,7 @@ export default function App() {
         setWsPageP2PMessage('');
       }
     } catch (e) {
-      setLoginStatusMessage('❌ Error: ' + e);
+      setLoginStatusMessage('❌ Error: ' + errorText(e));
     } finally {
       loginInProgressRef.current = false;
       setIsLoggingIn(false);
