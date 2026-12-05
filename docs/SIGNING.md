@@ -44,15 +44,39 @@ A tag can be moved; a digest cannot. For production, set
 
 ## Android
 
-The release workflow signs the APK when the `release` environment holds an upload keystore, and
-attaches it as `ClipCascade.apk`. Without one it attaches no APK, and the release notes say why:
-the only other key is React Native's template debug key, which is public. Anyone could sign an
-"update" with it that Android would install over an APK signed with that key, keeping the app's
-data and stored secrets. The workflow still builds the APK, signed with the debug key, as a check
-that it builds as a release build with its JavaScript bundled, and then discards it.
+Releases attach `ClipCascade.apk`, a release build signed with this repository's own key. The
+first is `v3.5.1-hardened.2`: its files were rebuilt from the tagged commit on 2026-12-05 to add
+the APK, so the checksums of its other files changed that day. The signing certificate:
+
+| | |
+|---|---|
+| Subject | `CN=ClipCascade, O=ysalitrynskyi/ClipCascade` |
+| SHA-256 | `53:70:2B:B9:DE:E1:E4:F5:BE:44:49:97:F2:9D:B2:B6:31:64:70:A2:B2:08:72:EF:5D:FE:03:69:45:34:66:5D` |
+| Valid until | 2054-04-22 |
+
+Besides `SHA256SUMS` and the attestation above, check the APK's signature with `apksigner` from
+the Android SDK build tools:
+
+```bash
+apksigner verify --print-certs ClipCascade.apk
+```
+
+It must name a single signer, with `Signer #1 certificate SHA-256 digest:
+53702bb9dee1e4f5be444997f29db2b6316470a2b20872ef5dfe03694534665d` (the fingerprint above without
+colons). Android installs an update only when it is signed with the same key as the installed
+app, so an APK that anyone else signed cannot replace this one, and this one cannot replace a
+build signed with another key: uninstall such a build first.
+
+A fork without a release key of its own gets no APK from the release workflow, and the release
+notes say why: the only other key is React Native's template debug key, which is public. Anyone
+could sign an "update" with it that Android would install over an APK signed with that key,
+keeping the app's data and stored secrets. The workflow still builds the APK, signed with the
+debug key, as a check that it builds as a release build with its JavaScript bundled, and then
+discards it.
 
 `ClipCascade-debug.apk` from v3.5.1-hardened.1 was a debug build signed with that public key. It
-carries no JavaScript and starts only next to a Metro development server; uninstall it.
+carries no JavaScript and starts only next to a Metro development server; uninstall it. It was
+removed from that release on 2026-12-05.
 
 Local builds read the signing settings as Gradle properties, under the names
 `android/app/build.gradle` uses. Put them in `~/.gradle/gradle.properties`, never in the
@@ -69,8 +93,9 @@ Without these properties the release APK is not signed. `./gradlew assembleRelea
 -PsignReleaseWithDebugKey=true` signs it with the debug key instead, which is what the workflow
 checks; use such an APK only for testing, never hand it to anyone.
 
-For CI, add these secrets to the `release` environment (**Settings → Environments → release**;
-the first release run creates the environment if it does not exist yet):
+In CI the release workflow reads the key from four secrets of the `release` environment
+(**Settings → Environments → release**; the first release run creates the environment if it does
+not exist yet). This repository has them; a fork adds its own:
 
 | Secret | Value |
 |--------|-------|
@@ -83,13 +108,15 @@ The workflow writes the keystore to the runner's temporary directory, hands the 
 Gradle as `ORG_GRADLE_PROJECT_MYAPP_UPLOAD_*` environment variables (never on a command line),
 and deletes the keystore when the job ends.
 
-Add protection rules to the environment, so that a workflow changed on some other branch cannot
-read the secrets:
+Protect the environment, so that a workflow changed on some other branch cannot read the
+secrets. This repository's `release` environment accepts only tags matching `v*` and the branch
+`main`, without required reviewers:
 
-- **Required reviewers:** the Android job then waits for your approval on every release run.
 - **Deployment branches and tags:** allow only tags matching `v*`. A manual run is then accepted
   only when started with **Use workflow from** set to the tag; also allow `main` if you rebuild
   tags from `main`.
+- **Required reviewers** (optional): the Android job then waits for your approval on every
+  release run.
 
 For the Play Store, enroll in Play App Signing and upload an AAB.
 

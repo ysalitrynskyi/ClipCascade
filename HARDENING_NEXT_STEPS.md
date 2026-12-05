@@ -121,9 +121,11 @@ v3.5.1.
   from the tagged commit, instead of telling people to pull it.
 - Releases attach no APK signed with the debug key any more. That key is React Native's
   template key, which is public, so anyone could sign an "update" that Android installs over the
-  app, keeping its data and stored secrets. Without a signing key of this repository's own (none
-  is set up yet) a release attaches no APK and its notes say why; the workflow, and CI, still
-  build the APK as a check that it carries its JavaScript. v3.5.1-hardened.1's
+  app, keeping its data and stored secrets. Without a signing key of the repository's own a
+  release attaches no APK and its notes say why; the workflow, and CI, still build the APK as a
+  check that it carries its JavaScript. This repository got its own release key on 2026-12-05,
+  and this release was rebuilt from its tag that day to attach `ClipCascade.apk` signed with it
+  (certificate SHA-256 in [`docs/SIGNING.md`](docs/SIGNING.md#android)). v3.5.1-hardened.1's
   `ClipCascade-debug.apk` was a debug build without its JavaScript, signed with that public key:
   it started only next to a Metro development server.
 - Releases carry `SHA256SUMS` and signed build provenance for every file, and every pushed image
@@ -132,7 +134,7 @@ v3.5.1.
 - Jobs get a read-only token unless they publish, and no checkout keeps credentials. Every action
   is pinned to a commit SHA; Dependabot proposes updates weekly, once a version is a week old.
 - Android signing secrets reach Gradle only as environment variables, in a `release`
-  environment that can carry protection rules.
+  environment that accepts only tags matching `v*` and the branch `main`.
 - Desktop CI tests run against the real Linux dependency set; cipher-on cases from the shared
   corpus run on both clients; CI renders the Tailscale GHCR compose file; `check-versions.py`
   covers iOS (3.5.1, build 30501).

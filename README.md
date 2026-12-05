@@ -97,12 +97,11 @@ open a port to the internet. See [`docs/TAILSCALE.md`](docs/TAILSCALE.md).
 > against this server, and vice versa.
 
 Each [release](https://github.com/ysalitrynskyi/ClipCascade/releases) carries the Windows `.exe`,
-the Apple silicon macOS `.zip`, the Linux desktop source archive and the server jar, with a
-`SHA256SUMS` file and a signed build provenance attestation for each;
-[`docs/SIGNING.md`](docs/SIGNING.md) shows how to check them. An Android APK is attached only
-when the release workflow has a signing key of this repository's own, and none is set up yet,
-so build the Android app yourself ([Android](#android) below). If a platform build failed, the
-release notes list what is missing. Or build everything from source as below.
+the Apple silicon macOS `.zip`, the Linux desktop source archive, the server jar and (from
+`v3.5.1-hardened.2` on) the Android `ClipCascade.apk`, with a `SHA256SUMS` file and a signed
+build provenance attestation for each; [`docs/SIGNING.md`](docs/SIGNING.md) shows how to check
+them, and the certificate the APK must be signed with. If a platform build failed, the release
+notes list what is missing. Or build everything from source as below.
 
 ### Desktop (Windows, macOS, Linux)
 
@@ -136,7 +135,8 @@ cd android && ./gradlew assembleRelease     # or assembleDebug
 ```
 
 The APK lands in `android/app/build/outputs/apk/`. Release builds need a signing key — see
-[`docs/SIGNING.md`](docs/SIGNING.md).
+[`docs/SIGNING.md`](docs/SIGNING.md). An APK signed with your own key cannot update the release
+APK in place, nor the other way round: uninstall one before you install the other.
 
 ### iOS
 
