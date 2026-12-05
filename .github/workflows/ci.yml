@@ -206,7 +206,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip build
-      - run: python -m pip install keyring pycryptodome
+      # The full Linux dependency set, so the tests run against the libraries
+      # users get; with only keyring and pycryptodome the WebSocket redirect and
+      # image decoding tests were skipped. Every package ships a wheel, so no
+      # system packages are needed, and the tests stub the tray, so no display.
+      - run: python -m pip install -r requirements_linux.txt
       - run: python -m compileall .
       - run: python -m unittest discover -s tests -v
       - run: python -m build
