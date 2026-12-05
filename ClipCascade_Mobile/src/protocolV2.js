@@ -442,16 +442,27 @@ export async function unwrapInbound(args) {
       throw new Error('Encrypted payload must be a string');
     }
     const parsed = JSON.parse(payload);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Encrypted payload must be a JSON object');
+    }
     // "bound" travels outside the AEAD, so it is attacker-mutable. Treat
     // anything other than a bound envelope as legacy and refuse it by
     // default: honouring bound=false would let a tamperer skip the metadata
     // check and rewrite sender/counter/ts at will.
     if (parsed.bound === true || parsed.bound === 'true') {
+      // A GCM tag is 16 bytes. Node's GCM (and so the jest mock) verifies a
+      // truncated tag against a prefix of the real one; the Android and iOS
+      // implementations do not. Require the full tag so all three agree.
+      const tag =
+        typeof parsed.tag === 'string' ? Buffer.from(parsed.tag, 'base64') : null;
+      if (!tag || tag.length !== 16) {
+        throw new Error('Invalid authentication tag');
+      }
       const plain = await AesGcmCrypto.decrypt(
         parsed.ciphertext,
         hashedPassword,
         Buffer.from(parsed.nonce, 'base64').toString('hex'),
-        Buffer.from(parsed.tag, 'base64').toString('hex'),
+        tag.toString('hex'),
         false,
       );
       const inner = JSON.parse(plain);
@@ -464,6 +475,11 @@ export async function unwrapInbound(args) {
         throw new Error('Bound metadata mismatch (possible tampering)');
       }
       payload = inner.p;
+      // Desktop requires a string; anything else would reach the clipboard
+      // handlers as a different type on each runtime.
+      if (typeof payload !== 'string') {
+        throw new Error('Bound payload missing');
+      }
     } else if (allowLegacyV1) {
       payload = await decryptLegacy(payload, hashedPassword);
     } else {

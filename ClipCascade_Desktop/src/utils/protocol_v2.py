@@ -322,6 +322,8 @@ def unwrap_inbound(
             blob = json.loads(payload)
         except json.JSONDecodeError as e:
             raise ValueError(f"Invalid encrypted payload JSON: {e}") from e
+        if not isinstance(blob, dict):
+            raise ValueError("Encrypted payload must be a JSON object")
 
         nonce = blob.get("nonce")
         ciphertext = blob.get("ciphertext")
@@ -344,6 +346,8 @@ def unwrap_inbound(
                 inner = json.loads(plain)
             except json.JSONDecodeError as e:
                 raise ValueError(f"Invalid bound inner JSON: {e}") from e
+            if not isinstance(inner, dict):
+                raise ValueError("Bound inner payload must be a JSON object")
             if (
                 inner.get("t") != payload_type
                 or inner.get("d") != sender
