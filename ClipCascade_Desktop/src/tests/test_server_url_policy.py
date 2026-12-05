@@ -9,7 +9,10 @@ SRC_ROOT = Path(__file__).resolve().parents[1]
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from urllib3.util import parse_url  # noqa: E402
+try:
+    from urllib3.util import parse_url  # noqa: E402
+except ImportError:  # the HTTP stack is not installed in every test environment
+    parse_url = None
 
 from core.config import Config  # noqa: E402
 from core import server_url  # noqa: E402
@@ -75,11 +78,24 @@ class ServerUrlPolicyTests(unittest.TestCase):
                 Config.validate_server_url(url)
                 self.assertEqual(Config.normalize_server_url(url), normalized)
 
+    @unittest.skipIf(parse_url is None, "urllib3 is not installed")
     def test_backslash_host_is_the_host_the_http_stack_would_contact(self):
         # The reason the grammar exists: the HTTP stack reads this as evil.com.
         self.assertEqual(parse_url("http://evil.com\\.ts.net").host, "evil.com")
         with self.assertRaises(ValueError):
             Config.convert_to_websocket_url("http://evil.com\\.ts.net", "/clipsocket")
+
+    @unittest.skipIf(parse_url is None, "urllib3 is not installed")
+    def test_a_host_the_http_stack_reads_differently_is_refused(self):
+        from unittest.mock import patch
+
+        other = parse_url("https://other.example.com")
+        with patch.object(server_url, "parse_url", return_value=other):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                Config.validate_server_url("https://clip.example.com")
+        with patch.object(server_url, "parse_url", side_effect=RuntimeError("cannot parse")):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                Config.validate_server_url("https://clip.example.com")
 
     def test_grammar_rejects_malformed_urls_even_over_https(self):
         for url in (

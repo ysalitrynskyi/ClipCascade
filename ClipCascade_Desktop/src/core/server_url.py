@@ -13,7 +13,12 @@ import ipaddress
 import os
 import re
 
-from urllib3.util import parse_url
+try:
+    from urllib3.util import parse_url
+except ImportError:
+    # urllib3 is the HTTP stack (it comes with requests). Without it nothing
+    # can be sent, so there is no second parser whose reading could differ.
+    parse_url = None
 
 _URL = re.compile(
     r"(https?)://"
@@ -109,6 +114,8 @@ def parse_server_url(value):
     parsed = ServerUrl(scheme, host, port, ip)
     # The HTTP stack parses the URL again. Refuse anything it would read
     # differently, so the host that was checked is the host that is contacted.
+    if parse_url is None:
+        return parsed
     try:
         seen = parse_url(parsed.url)
         seen_host = (seen.host or "").lower()
