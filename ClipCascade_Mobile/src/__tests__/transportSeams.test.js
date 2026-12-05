@@ -192,7 +192,7 @@ describe.each([
     );
     expect(() =>
       validateWebSocketUrl('ws://100.064.0.1/clipsocket'),
-    ).toThrow(/insecure HTTP/);
+    ).toThrow(/Invalid server URL/);
   });
 
   test('refuses other schemes, paths, queries and credentials', () => {
