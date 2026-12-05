@@ -378,14 +378,41 @@ class KeyringWriteTests(_DataFileCase):
         self.assertEqual(self.store.calls, [])
         self.assertEqual(self._read()["secret_ref"], ref)
 
-    def test_a_failed_write_is_retried_on_the_next_save(self):
+    def test_a_failed_write_is_not_repeated_on_every_save(self):
         config = self._config()
         self._login(config)
         self.store.write_error = RuntimeError("locked")
-        self.assertFalse(config.save())
+        with self.assertLogs(level=logging.ERROR):
+            self.assertFalse(config.save())
+        # save() runs on every clipboard send: no OS prompt or error per copy.
+        self.store.calls.clear()
+        with self.assertNoLogs(level=logging.ERROR):
+            for counter in range(20):
+                config.data["send_counter"] = counter
+                self.assertFalse(config.save())
+        self.assertEqual(self.store.calls, [])
+        # A new value is tried again.
         self.store.write_error = None
+        config.data["cookie"] = {"JSESSIONID": "renewed"}
+        self.assertFalse(config.save())
+        self.assertEqual(self.store.writes(), [("set", config._secret_account("cookie"))])
+        # So is everything after a logout and a new login.
+        self.assertTrue(config.clear_secrets())
+        self._login(config)
         self.assertTrue(config.save())
         self.assertEqual(len(self.store.store), 3)
+
+    def test_without_a_store_the_error_is_logged_once_per_run(self):
+        config = Config(file_name=self.path)
+        self._login(config)
+        with patch.object(
+            secret_storage, "backend", side_effect=RuntimeError("no credential store")
+        ):
+            with self.assertLogs(level=logging.ERROR) as logs:
+                for counter in range(5):
+                    config.data["send_counter"] = counter
+                    self.assertFalse(config.save())
+        self.assertEqual(len(logs.output), 1)
 
     def test_data_file_is_replaced_atomically_and_owner_only(self):
         config = self._config()

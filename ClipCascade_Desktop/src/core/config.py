@@ -85,6 +85,11 @@ class Config:
         # clipboard send); the next logout or a new value for the key does.
         self._unremoved_secrets = set()
         self._unremoved_reported = set()
+        # Values that could not be written to the keyring in this run, by key.
+        # The same value is not tried again on every save for the same reason;
+        # a new value, a logout or the next start tries again.
+        self._unwritten_secrets = {}
+        self._missing_store_reported = False
         # Account of the single keyring entry written by builds that had an
         # optional "use keyring" mode, until its content has been moved to
         # the per-secret accounts and the entry deleted.
@@ -346,6 +351,7 @@ class Config:
         self.data["password"] = ""
         self._disk_secrets = {}
         self._credentials_unavailable = False
+        self._unwritten_secrets = {}
         return self._delete_all_secrets()
 
     @property
@@ -442,6 +448,9 @@ class Config:
                 # Removal already failed in this run; see _unremoved_secrets.
                 persisted.add(key)
                 continue
+            if not empty and self._unwritten_secrets.get(key) == wanted:
+                # Writing this value already failed in this run.
+                continue
             if not looked_up:
                 keyring = self._keyring()
                 looked_up = True
@@ -451,6 +460,7 @@ class Config:
                     persisted.add(key)
                 continue
             if empty:
+                self._unwritten_secrets.pop(key, None)
                 self._remove_secret(keyring, key)
                 persisted.add(key)
                 continue
@@ -458,19 +468,27 @@ class Config:
                 keyring.set_password(self.KEYRING_SERVICE, self._secret_account(key), wanted)
             except Exception as e:
                 self._keyring_state.pop(key, None)
+                self._unwritten_secrets[key] = wanted
                 logging.error(
                     f"Could not save {key} to the OS keyring ({type(e).__name__}). Leaving "
-                    f"the existing on-disk value in place rather than losing it."
+                    f"the existing on-disk value in place rather than losing it. Not "
+                    f"retried in this run until the value changes or you log out."
                 )
                 continue
             self._keyring_state[key] = wanted
+            self._unwritten_secrets.pop(key, None)
             self._unremoved_secrets.discard(key)
             persisted.add(key)
         held = {
             key for key in self.SECRET_FIELDS
             if not self._is_empty_secret(key, self.data.get(key))
         }
-        if held and not held <= persisted and looked_up and keyring is None:
+        if (
+            held and not held <= persisted and looked_up and keyring is None
+            and not self._missing_store_reported
+        ):
+            # Once per run: save() runs on every clipboard send.
+            self._missing_store_reported = True
             logging.error(
                 "OS keyring unavailable: secrets cannot be stored securely. "
                 "Install a keyring backend (for example gnome-keyring or "
