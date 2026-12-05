@@ -71,9 +71,26 @@ class _TaskbarPanel:
     pass
 
 
+def _from_project(module):
+    """True for a module or package loaded from this source tree."""
+    places = [getattr(module, "__file__", None)]
+    places.extend(getattr(module, "__path__", None) or [])
+    for place in places:
+        if place and Path(place).resolve().is_relative_to(SRC_ROOT):
+            return True
+    return False
+
+
 @contextlib.contextmanager
 def _isolated_imports():
-    """Import with stand-ins, then forget every module imported meanwhile."""
+    """Import with stand-ins, then forget the stand-ins and the project modules
+    that were imported with them.
+
+    Third-party modules imported meanwhile stay loaded. Forgetting them splits
+    a package in two: requests keeps the first http.cookiejar through its
+    package attribute while a later import loads a second copy, and the cookie
+    jars of the two copies no longer pass each other's isinstance checks.
+    """
     before = set(sys.modules)
     stubs = {
         "gui.tray": _stub("gui.tray", TaskbarPanel=_TaskbarPanel),
@@ -101,7 +118,8 @@ def _isolated_imports():
         yield
     finally:
         for name in set(sys.modules) - before:
-            sys.modules.pop(name, None)
+            if name in stubs or _from_project(sys.modules[name]):
+                sys.modules.pop(name, None)
         sys.modules.update(saved)
 
 
