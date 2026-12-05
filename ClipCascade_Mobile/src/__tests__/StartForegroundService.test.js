@@ -396,6 +396,65 @@ describe('P2P service', () => {
           send: jest.fn(),
           close: jest.fn(),
         };
+  describe('Quick Settings tile capture', () => {
+    const {ClipboardListener} = NativeModules;
+    // Stands in for the native slot: one request, handed out only when the
+    // caller says a connection is ready.
+    let pending;
+    beforeEach(() => {
+      pending = '';
+      ClipboardListener.captureNow.mockClear();
+      bridge.takePendingCaptureSync.mockReset();
+      bridge.takePendingCaptureSync.mockImplementation(ready => {
+        if (pending === 'expired') {
+          pending = '';
+          return 'expired';
+        }
+        if (!pending || !ready) return '';
+        pending = '';
+        return 'capture';
+      });
+    });
+    afterEach(() => {
+      bridge.takePendingCaptureSync.mockReset();
+      bridge.takePendingCaptureSync.mockImplementation(() => '');
+      client.connected = true;
+    });
+
+    test('a request made while everything is up is served at once', async () => {
+      pending = 'capture';
+      DeviceEventEmitter.emit('CAPTURE_CLIPBOARD_NOW', null);
+      await waitFor(() => ClipboardListener.captureNow.mock.calls.length === 1, 500);
+      // The poll loop finds nothing left to serve.
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      expect(ClipboardListener.captureNow).toHaveBeenCalledTimes(1);
+    });
+
+    test('a request whose event was lost on a cold start is still served', async () => {
+      // No event: there was no React context to receive it.
+      pending = 'capture';
+      await waitFor(() => ClipboardListener.captureNow.mock.calls.length === 1, 2500);
+      expect(bridge.takePendingCaptureSync).toHaveBeenCalledWith(true);
+    });
+
+    test('a request waits for the connection instead of failing', async () => {
+      client.connected = false;
+      pending = 'capture';
+      DeviceEventEmitter.emit('CAPTURE_CLIPBOARD_NOW', null);
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      expect(bridge.takePendingCaptureSync).toHaveBeenCalledWith(false);
+      expect(ClipboardListener.captureNow).not.toHaveBeenCalled();
+      client.connected = true;
+      await waitFor(() => ClipboardListener.captureNow.mock.calls.length === 1, 2500);
+    });
+
+    test('a request nobody could serve in time is reported, not sent late', async () => {
+      pending = 'expired';
+      await waitFor(() => /Clipboard not shared: no connection was ready in time/.test(flags.wsStatusMessage || ''), 2500);
+      expect(ClipboardListener.captureNow).not.toHaveBeenCalled();
+    });
+  });
+
         return channel;
       }),
       createOffer: jest.fn(async () => ({type: 'offer', sdp: 'v=0'})),

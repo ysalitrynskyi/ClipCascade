@@ -254,6 +254,12 @@ class NativeBridgeModule(reactContext: ReactApplicationContext) : ReactContextBa
     }
 
     @ReactMethod
+    // "capture" once a buffered tile request may be sent, "expired" when it
+    // waited too long, "" otherwise. A fresh request stays buffered while
+    // the caller is not ready.
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    fun takePendingCaptureSync(ready: Boolean): String = PendingCapture.take(ready)
+
     fun clearCookies(promise: Promise) {
         // The callback requires a Looper. Do not start login until removal finishes.
         UiThreadUtil.runOnUiThread {

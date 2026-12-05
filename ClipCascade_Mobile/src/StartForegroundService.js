@@ -509,7 +509,22 @@ module.exports = async (inputData = null) => {
             await setDataInAsyncStorage('wsStatusMessage', '❌ Capture Error: ' + e);
           }
         });
-        DeviceEventEmitter.addListener('CAPTURE_CLIPBOARD_NOW', triggerCaptureNow);
+        // A Quick Settings tile request is buffered natively, because the
+        // tile can be tapped before JavaScript or the connection is ready.
+        // It is collected here: on the event when everything is already up,
+        // otherwise by the poll loop once a connection is ready.
+        const deliverPendingCapture = track(async () => {
+          const pending = NativeBridgeModule.takePendingCaptureSync(isShareTransportReady());
+          if (pending === 'capture') {
+            await triggerCaptureNow();
+          } else if (pending === 'expired') {
+            await setDataInAsyncStorage(
+              'wsStatusMessage',
+              '❌ Clipboard not shared: no connection was ready in time. Tap the tile again when connected.',
+            );
+          }
+        });
+        DeviceEventEmitter.addListener('CAPTURE_CLIPBOARD_NOW', deliverPendingCapture);
         const unsubscribeCaptureAction = notifee.onForegroundEvent(async ({type, detail}) => {
           if (
             type === EventType.ACTION_PRESS &&
@@ -2164,6 +2179,7 @@ module.exports = async (inputData = null) => {
             // The shared checker gates requests to once a day and deduplicates
             // concurrent screen/service checks. Never delay clipboard polling.
             checkForUpdates();
+            await deliverPendingCapture();
 
             if (isP2PStatusMsgChanged) {
               isP2PStatusMsgChanged = false;
