@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # The workflows pin every action to a full commit SHA, with the version in a
+  # comment; Dependabot raises a pull request that moves both together. The
+  # cooldown keeps a release out of the pull requests for its first week, the
+  # time compromised action releases have usually taken to be caught.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      actions-minor-and-patch:
+        update-types:
+          - minor
+          - patch

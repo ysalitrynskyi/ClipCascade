@@ -28,8 +28,8 @@ jobs:
     name: Server jar
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "21"
@@ -42,7 +42,7 @@ jobs:
           mkdir -p dist
           cp ClipCascade_Server/ClipCascade_Backend/target/*.jar dist/
           ls -la dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server
           path: dist/*.jar
@@ -51,12 +51,12 @@ jobs:
     name: Android APK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
           cache: npm
@@ -64,7 +64,7 @@ jobs:
       - name: Install JS deps
         working-directory: ClipCascade_Mobile/src
         run: npm ci
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         # The action's default list still includes the legacy "tools" package,
         # which the SDK repository no longer serves, so sdkmanager exits 1.
         # Gradle fetches the platform and build-tools it needs on its own.
@@ -113,7 +113,7 @@ jobs:
           fi
           ls -la *.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android
           path: ClipCascade_Mobile/src/android/*.apk
@@ -141,8 +141,8 @@ jobs:
             requirements: requirements_mac.txt
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install dependencies
@@ -163,7 +163,7 @@ jobs:
               "ClipCascade-macOS-$(uname -m).zip" ;;
           esac
           ls -la
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-${{ matrix.label }}
           path: |
@@ -174,7 +174,7 @@ jobs:
     name: Desktop (Linux source)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Linux ships as source, as upstream does: the GTK/tray stack is tied to
       # the running distribution, so a frozen binary is less portable than the
       # source plus the documented dependency steps.
@@ -191,7 +191,7 @@ jobs:
           tar -caf dist/ClipCascade_Linux.tar.xz -C stage ClipCascade
           ls -la dist/
           tar -tf dist/ClipCascade_Linux.tar.xz | head -5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-linux
           path: dist/*.tar.xz
@@ -202,8 +202,8 @@ jobs:
     needs: [server, android, desktop, desktop-source]
     if: always() && needs.server.result == 'success'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
       - name: Flatten
@@ -243,7 +243,7 @@ jobs:
             echo "" >> notes.md
             echo "> The Android APK is **debug-signed**: this repository carries no release keystore. It installs normally, but you may need to allow installation from unknown sources, and it cannot be installed over a Play-signed build." >> notes.md
           fi
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: ClipCascade ${{ github.event.inputs.tag || github.ref_name }}
