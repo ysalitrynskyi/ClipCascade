@@ -333,6 +333,153 @@ class P2PWireCapTests(unittest.TestCase):
         self.assertNotIn(fragment_id, receiver.receiving_fragments)
 
 
+class _Signaling:
+    """Captures what a manager sends to the signaling server."""
+
+    def __init__(self):
+        self.sent = []
+
+    def send(self, message):
+        self.sent.append(message)
+
+    def close(self):
+        pass
+
+
+def _deliver(manager, raw):
+    asyncio.run(manager._on_ws_message_async(raw))
+
+
+class _BrokenKeyring:
+    def __init__(self):
+        self.reads = 0
+
+    def get_password(self, service, account):
+        self.reads += 1
+        raise RuntimeError("No recommended backend was available")
+
+    def set_password(self, service, account, value):
+        raise RuntimeError("No recommended backend was available")
+
+
+class P2PMissingIdentityTests(unittest.TestCase):
+    def _manager(self, is_login_phase):
+        config = FakeConfig(os.urandom(32), "device-A")
+        self.keyring = _BrokenKeyring()
+        config._keyring = lambda: self.keyring
+        config._secret_account = lambda key: f"account:{key}"
+        manager = seams._bare_p2p(config)
+        manager._identity = None
+        manager.permanent_failure = None
+        manager._identity_failure_reported = False
+        manager.is_login_phase = is_login_phase
+        manager.notification_manager = _RecordingNotifier()
+        manager._disconnect_future = None
+        manager.ws_client = None
+        manager.is_connected = False
+        manager.my_peer_id = None
+        manager._pending_peer_list = None
+        manager._announced_peers = set()
+        manager._last_announce_at = None
+        manager._announce_timer = None
+        manager.peers = set()
+        manager.schedule_task = MagicMock(side_effect=AssertionError("must not start connecting"))
+        return manager
+
+    def test_connect_fails_once_with_a_clear_message_and_opens_no_socket(self):
+        manager = self._manager(is_login_phase=False)
+        with patch.object(p2p_module.websocket, "WebSocketApp") as socket_app, \
+                self.assertLogs(level=logging.ERROR) as logs:
+            first = manager._connect_once()
+            second = manager._connect_once()
+            third = manager._connect_once()
+        socket_app.assert_not_called()
+        for ok, message in (first, second, third):
+            self.assertFalse(ok)
+            self.assertIn("keyring", message)
+            self.assertIn("P2P", message)
+        self.assertEqual(manager.permanent_failure, first[1])
+        # One log line and one notice, however often it is retried.
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(len(manager.notification_manager.wait_for(1)), 1)
+        self.assertEqual(len(manager.notification_manager.settled()), 1)
+        self.assertIn("keyring", manager.notification_manager.notices[0][1])
+
+    def test_during_login_the_message_is_returned_not_also_notified(self):
+        manager = self._manager(is_login_phase=True)
+        with self.assertLogs(level=logging.ERROR):
+            ok, message = manager._connect_once()
+        self.assertFalse(ok)
+        self.assertIn("keyring", message)
+        self.assertEqual(manager.notification_manager.settled(), [])
+
+    def test_assigned_id_without_an_identity_does_not_log_per_message(self):
+        manager = self._manager(is_login_phase=False)
+        manager.ws_client = _Signaling()
+        manager.is_connected = True
+        manager._cleanup_peer_connections = AsyncMock()
+        with self.assertLogs(level=logging.ERROR) as logs:
+            for _ in range(5):
+                _deliver(manager, json.dumps({"type": "ASSIGNED_ID", "peerId": str(uuid.uuid4())}))
+                manager.ws_send({"type": "ICE_CANDIDATE", "toPeerId": "x", "candidate": {}})
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("Failed to handle websocket message", logs.output[0])
+        self.assertEqual(manager.ws_client.sent, [])
+
+    def test_identity_recovers_when_the_keyring_comes_back(self):
+        manager = self._manager(is_login_phase=False)
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(manager._identity_or_none())
+        store = {}
+        self.keyring.get_password = lambda service, account: store.get(account)
+        self.keyring.set_password = lambda service, account, value: store.__setitem__(account, value)
+        identity = manager._identity_or_none()
+        self.assertIsNotNone(identity)
+        self.assertIsNone(manager.permanent_failure)
+        self.assertEqual(manager.config.data["device_id"], identity.device_id)
+
+    def test_transport_stops_retrying_a_permanent_failure(self):
+        config = FakeConfig(os.urandom(32), "device-A", server_mode="P2P")
+        stomp, p2p = MagicMock(), MagicMock()
+        p2p.connect.return_value = (False, "no keyring")
+        p2p.permanent_failure = "no keyring"
+        transport = TransportManager(config, MagicMock(), stomp, p2p)
+        transport.is_login_phase = False
+        with patch("utils.transport_manager.discover_server"), \
+                self.assertLogs(level=logging.ERROR):
+            result = transport.connect()
+        self.assertEqual(result, (False, "no keyring"))
+        self.assertTrue(transport.disconnected)
+        p2p.disconnect.assert_called_once()
+        # A stopped transport does not start another retry worker.
+        transport._start_reconnect()
+        self.assertIsNone(transport._retry_thread)
+
+    def test_transport_keeps_retrying_ordinary_failures(self):
+        config = FakeConfig(os.urandom(32), "device-A", server_mode="P2P")
+        stomp, p2p = MagicMock(), MagicMock()
+        p2p.connect.return_value = (False, "timed out")
+        p2p.permanent_failure = None
+        transport = TransportManager(config, MagicMock(), stomp, p2p)
+        transport.is_login_phase = False
+        with patch("utils.transport_manager.discover_server"):
+            transport.connect()
+        self.assertFalse(transport.disconnected)
+        p2p.disconnect.assert_not_called()
+
+    def test_transport_leaves_the_login_flow_usable(self):
+        config = FakeConfig(os.urandom(32), "device-A", server_mode="P2P")
+        stomp, p2p = MagicMock(), MagicMock()
+        p2p.connect.return_value = (False, "no keyring")
+        p2p.permanent_failure = "no keyring"
+        transport = TransportManager(config, MagicMock(), stomp, p2p)
+        with patch("utils.transport_manager.discover_server"):
+            self.assertEqual(transport.connect(), (False, "no keyring"))
+            # The login form can try again; the manager did not shut itself.
+            self.assertEqual(transport.connect(), (False, "no keyring"))
+        self.assertFalse(transport.disconnected)
+
+
 class TrustStoreFileTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp()

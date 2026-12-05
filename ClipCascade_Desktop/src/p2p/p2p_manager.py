@@ -120,6 +120,9 @@ class P2PManager(ReconnectMixin, WSInterface):
 
         # Device identity + trust (signed signaling)
         self._identity = None
+        # Set while the identity cannot be loaded; retrying cannot fix that.
+        self.permanent_failure = None
+        self._identity_failure_reported = False
         self._trust_store = PeerTrustStore(
             trust_store_path_for_data_file(self.config.file_name)
         )
@@ -240,6 +243,12 @@ class P2PManager(ReconnectMixin, WSInterface):
                     return True, ""
                 self.ws_close()
 
+            # Every signaling message is signed, so without the device
+            # identity nothing useful can be sent. Find that out here, once,
+            # rather than on every message after the socket is open.
+            if self._identity_or_none() is None:
+                return False, self.permanent_failure
+
             # Cleanup must finish before starting the socket: doing this in
             # on_open can consume the entire WebSocket handshake timeout.
             self.schedule_task(self._prepare_reconnect_bootstrap()).result(timeout=90)
@@ -332,8 +341,46 @@ class P2PManager(ReconnectMixin, WSInterface):
             self.config.data["device_id"] = self._identity.device_id
         return self._identity
 
+    def _identity_or_none(self):
+        """
+        The device identity, or None when it cannot be loaded.
+
+        A keyring that cannot be read (for example a headless Linux session
+        without a Secret Service) fails the same way on every attempt. The
+        failure is logged and shown to the user once, and recorded in
+        permanent_failure so the transport stops retrying.
+        """
+        try:
+            identity = self._ensure_identity()
+        except Exception as error:
+            message = (
+                "P2P mode needs the operating system keyring to hold this "
+                f"device's identity, and it could not be used ({error}). "
+                "Install or unlock a keyring service (for example "
+                "gnome-keyring or KWallet), then reconnect."
+            )
+            self.permanent_failure = message
+            if not self._identity_failure_reported:
+                self._identity_failure_reported = True
+                logging.error(message)
+                if not self.is_login_phase:
+                    # During login the caller shows the returned message itself.
+                    Thread(
+                        target=self.notification_manager.notify,
+                        kwargs={
+                            "title": f"{APP_NAME}: P2P Unavailable ⚠️",
+                            "message": message,
+                        },
+                        daemon=True,
+                    ).start()
+            return None
+        self.permanent_failure = None
+        return identity
+
     def _announce_device(self):
-        identity = self._ensure_identity()
+        identity = self._identity_or_none()
+        if identity is None:
+            return
         msg = {
             "type": "DEVICE_ANNOUNCE",
             "peerId": self.my_peer_id,
@@ -467,14 +514,15 @@ class P2PManager(ReconnectMixin, WSInterface):
                     )
                 elif msg_type == "PAIR_REQUEST":
                     # Auto-accept pair requests that already verified above.
-                    identity = self._ensure_identity()
-                    accept = {
-                        "type": "PAIR_ACCEPT",
-                        "toPeerId": data.get("fromPeerId"),
-                        "fromPeerId": self.my_peer_id,
-                        "publicKey": identity.public_pem,
-                    }
-                    self.ws_send(sign_signaling(identity, accept))
+                    identity = self._identity_or_none()
+                    if identity is not None:
+                        accept = {
+                            "type": "PAIR_ACCEPT",
+                            "toPeerId": data.get("fromPeerId"),
+                            "fromPeerId": self.my_peer_id,
+                            "publicKey": identity.public_pem,
+                        }
+                        self.ws_send(sign_signaling(identity, accept))
                 elif msg_type == "PAIR_ACCEPT":
                     device_id = data.get("deviceId")
                     pem = data.get("publicKey")
@@ -535,7 +583,9 @@ class P2PManager(ReconnectMixin, WSInterface):
                 "PAIR_REQUEST",
                 "PAIR_ACCEPT",
             } and "sig" not in data:
-                identity = self._ensure_identity()
+                identity = self._identity_or_none()
+                if identity is None:
+                    return
                 if data.get("type") == "DEVICE_ANNOUNCE" and "publicKey" not in data:
                     data["publicKey"] = identity.public_pem
                 data = sign_signaling(identity, data)
