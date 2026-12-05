@@ -8,7 +8,10 @@ name: Publish container image
 #
 # Nothing is pushed unless the whole CI workflow passed on the same commit, a
 # release tag names the version in version.json, and the image scan is clean.
-# Every pushed image gets a signed build provenance attestation:
+# The jar is built in a job without registry or signing permissions, and the
+# image is pushed by digest, so no tag moves until the pushed layers are proved
+# to be the scanned ones. Every pushed image gets a signed build provenance
+# attestation:
 #   gh attestation verify oci://ghcr.io/OWNER/clipcascade:TAG -R OWNER/ClipCascade
 
 on:
@@ -57,15 +60,17 @@ jobs:
     with:
       ref: ${{ needs.source.outputs.sha }}
 
-  image:
-    name: Build, scan and push
-    needs: [source, tests]
+  # Maven runs plugins and dependencies from Maven Central. They run here,
+  # with read access to the code only, and not in the image job, where they
+  # could push to the registry or mint attestations with its tokens.
+  jar:
+    name: Build the server jar
+    needs: source
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -78,12 +83,62 @@ jobs:
           java-version: "21"
           cache: maven
 
-      # The Dockerfile expects target/*.jar to already exist. The jar is
-      # architecture-independent, so one build serves every platform below.
-      # The tests job already ran the test suite on this commit.
+      # The jar is architecture-independent, so one build serves every
+      # platform of the image. The tests job runs the test suite.
       - name: Build the server jar
         working-directory: ClipCascade_Server/ClipCascade_Backend
         run: sh ./mvnw -q -B -DskipTests package
+
+      - name: Hash the jar
+        id: hash
+        working-directory: ClipCascade_Server/ClipCascade_Backend/target
+        run: |
+          set -- *.jar
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::expected exactly one jar, found: $*"
+            exit 1
+          fi
+          echo "sha256=$(sha256sum -- "$1" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-jar
+          path: ClipCascade_Server/ClipCascade_Backend/target/*.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    name: Build, scan and push
+    needs: [source, tests, jar]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+
+      # The Dockerfile copies target/*.jar.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: server-jar
+          path: ClipCascade_Server/ClipCascade_Backend/target
+
+      - name: Check the jar is the one the jar job built
+        working-directory: ClipCascade_Server/ClipCascade_Backend/target
+        env:
+          EXPECTED: ${{ needs.jar.outputs.sha256 }}
+        run: |
+          set -- *.jar
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::expected exactly one jar, found: $*"
+            exit 1
+          fi
+          echo "$EXPECTED  $1" | sha256sum -c -
 
       # arm64 is emulated, which is slow but correct. It matters: Oracle Ampere
       # and Raspberry Pi hosts are common for self-hosting, and an amd64-only
@@ -107,7 +162,8 @@ jobs:
 
       # Each platform is built into the local Docker store and scanned before
       # anything is pushed. The push below rebuilds from the same build cache,
-      # so it pushes the layers that were scanned; the check after it proves it.
+      # so it pushes the layers that were scanned; the check after it proves it
+      # before any tag is moved.
       - name: Build linux/amd64 for the scan
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
@@ -140,22 +196,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push
+      # By digest only: until the check below passes, no tag names this image.
+      - name: Push by digest
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ClipCascade_Server/ClipCascade_Backend
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.name.outputs.image }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
           cache-from: |
             type=gha,scope=amd64
             type=gha,scope=arm64
 
-      # A cache miss in the push (for example the base image tag moving between
-      # the builds) would publish layers nobody scanned. Compare the pushed
-      # layers with the scanned ones and fail loudly if they differ.
+      # A cache miss in the push (for example a package the Dockerfile installs
+      # changing between the builds) would publish layers nobody scanned.
+      # Compare the pushed layers with the scanned ones and stop if they differ:
+      # the image then stays untagged and unattested.
       - name: Check the pushed image is the scanned one
         env:
           IMAGE: ${{ steps.name.outputs.image }}
@@ -182,6 +240,35 @@ jobs:
           # Storage records exist only for organisation-owned repositories;
           # this one belongs to a user account.
           create-storage-record: false
+
+      # Only now do the tags (the version, sha-..., and latest on main) move.
+      # A single index is copied as is, so every tag names the digest that was
+      # checked and attested; the loop proves it.
+      - name: Tag the checked image
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          mapfile -t tags < <(printf '%s\n' "$TAGS" | sed '/^[[:space:]]*$/d')
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "::error::no tags to apply"
+            exit 1
+          fi
+          args=()
+          for tag in "${tags[@]}"; do
+            args+=(--tag "$tag")
+          done
+          docker buildx imagetools create --prefer-index=false "${args[@]}" "$IMAGE@$DIGEST"
+          status=0
+          for tag in "${tags[@]}"; do
+            got=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::$tag names $got, not the checked image $DIGEST"
+              status=1
+            fi
+          done
+          exit "$status"
 
       - name: Report what was published
         env:
