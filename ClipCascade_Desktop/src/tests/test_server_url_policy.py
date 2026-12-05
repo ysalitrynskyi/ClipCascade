@@ -39,6 +39,13 @@ REJECTED = [
     "http://10.0.0.5:0",
     "http://10.0.0.5:65536",
     "http://evil.com.",
+    # Only ASCII whitespace is trimmed: a byte order mark, NEL, a separator
+    # control or a no-break space at either end is refused by both clients.
+    "\ufeffhttp://10.0.0.5:8080",
+    "http://10.0.0.5:8080\x85",
+    "http://10.0.0.5:8080\x1c",
+    "\u00a0http://10.0.0.5:8080",
+    "http://10.0.0.5:8080\u2028",
 ]
 
 ACCEPTED = {
@@ -49,6 +56,7 @@ ACCEPTED = {
     "HTTP://LocalHost:8080": "http://localhost:8080",
     "https://clip.example.com": "https://clip.example.com",
     "https://clip.example.com:8443/": "https://clip.example.com:8443",
+    " \t\r\n\v\fhttp://10.0.0.5:8080/ \t\r\n\v\f": "http://10.0.0.5:8080",
     "http://[fd7a:115c:a1e0::1]:8080": "http://[fd7a:115c:a1e0::1]:8080",
     "http://[::1]:8080": "http://[::1]:8080",
 }

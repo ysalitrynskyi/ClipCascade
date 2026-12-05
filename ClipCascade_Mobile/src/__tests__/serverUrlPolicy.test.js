@@ -35,6 +35,13 @@ const REJECT = [
   'http://10.0.0.5:0',
   'http://10.0.0.5:65536',
   'http://evil.com.',
+  // Only ASCII whitespace is trimmed: a byte order mark, NEL, a separator
+  // control or a no-break space at either end is refused by both clients.
+  '\ufeffhttp://10.0.0.5:8080',
+  'http://10.0.0.5:8080\u0085',
+  'http://10.0.0.5:8080\u001c',
+  '\u00a0http://10.0.0.5:8080',
+  'http://10.0.0.5:8080\u2028',
 ];
 
 // Not in the shared list, but the same classes of input.
@@ -124,6 +131,7 @@ const ACCEPT = [
   ['HTTP://LocalHost:8080', 'http://localhost:8080'],
   ['https://clip.example.com', 'https://clip.example.com'],
   ['https://clip.example.com:8443/', 'https://clip.example.com:8443'],
+  [' \t\r\n\v\fhttp://10.0.0.5:8080/ \t\r\n\v\f', 'http://10.0.0.5:8080'],
   // Further cases.
   ['  http://192.168.1.5:8080  ', 'http://192.168.1.5:8080'],
   ['http://127.0.0.1', 'http://127.0.0.1'],

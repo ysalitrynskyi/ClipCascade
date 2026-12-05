@@ -44,7 +44,7 @@ import {
   clearSecrets,
 } from './AsyncStorageManagement';
 import StartForegroundService from './StartForegroundService';
-import {validateServerUrl} from './networkPolicy';
+import {trimEdges, validateServerUrl} from './networkPolicy';
 import {GITHUB_URL, HELP_URL, openDonateLink} from './ProjectLinks';
 import {stopServiceRun} from './ServiceLifecycle';
 import {serviceStatus} from './ServiceStatus';
@@ -1376,7 +1376,7 @@ export default function App() {
               style={styles.input}
               value={data.server_url}
               onChangeText={text =>
-                handleInputChange('server_url', text.trim())
+                handleInputChange('server_url', trimEdges(text))
               }
               autoCapitalize="none"
             />

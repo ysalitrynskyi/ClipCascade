@@ -75,11 +75,22 @@ def _parse_ipv4(host):
     return ipaddress.IPv4Address(host)
 
 
+# Only ASCII whitespace is trimmed, on both clients. str.strip() and
+# JavaScript's trim() each remove a different set of Unicode spaces, so the
+# same pasted text was accepted on one client and refused on the other.
+_EDGE_WHITESPACE = " \t\n\v\f\r"
+
+
+def trim_edges(value):
+    """value without the ASCII whitespace the login forms and the policy ignore."""
+    return value.strip(_EDGE_WHITESPACE)
+
+
 def parse_server_url(value):
     """Return a ServerUrl, or raise ValueError when value is not one."""
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not trim_edges(value):
         raise ValueError("Invalid server URL")
-    match = _URL.fullmatch(value.strip())
+    match = _URL.fullmatch(trim_edges(value))
     if match is None:
         raise ValueError(
             "Invalid server URL. Use http(s)://host or http(s)://host:port, "

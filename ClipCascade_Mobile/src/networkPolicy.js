@@ -17,6 +17,11 @@
 // character that could start userinfo, a path, a query or a fragment, as well
 // as backslash, percent, whitespace, control characters and non-ASCII.
 const SERVER_URL = /^(https?):\/\/([A-Za-z0-9.-]+)(?::([0-9]+))?\/?$/i;
+// Only ASCII whitespace is trimmed, on both clients. trim() and Python's
+// str.strip() each remove a different set of Unicode spaces, so the same
+// pasted text was accepted on one client and refused on the other.
+const EDGE_WHITESPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
+export const trimEdges = text => text.replace(EDGE_WHITESPACE, '');
 const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const NUMERIC_LABEL = /^[0-9]+$/;
 // Each octet must be plain decimal with no leading zero. A leading zero is
@@ -92,7 +97,7 @@ export function validateServerUrl(inputUrl) {
   if (!inputUrl || typeof inputUrl !== 'string') {
     throw new Error('Invalid URL provided');
   }
-  const match = SERVER_URL.exec(inputUrl.trim());
+  const match = SERVER_URL.exec(trimEdges(inputUrl));
   const parsed = match && parseHost(match[2]);
   const port = match ? match[3] : undefined;
   if (
@@ -133,7 +138,9 @@ export function validateWebSocketUrl(inputUrl) {
   if (!inputUrl || typeof inputUrl !== 'string') {
     throw new Error('Invalid WebSocket URL');
   }
-  const match = /^(wss?):\/\/([^/?#\\\s]+)(\/[^?#\s]*)?$/i.exec(inputUrl.trim());
+  const match = /^(wss?):\/\/([^/?#\\\s]+)(\/[^?#\s]*)?$/i.exec(
+    trimEdges(inputUrl),
+  );
   if (!match) {
     throw new Error('Invalid WebSocket URL');
   }

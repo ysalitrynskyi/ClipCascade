@@ -3,6 +3,7 @@ import os
 import re
 
 from core.config import Config
+from core.server_url import trim_edges
 from cli.info import CustomDialog
 from core.constants import *
 
@@ -61,7 +62,7 @@ class LoginForm:
             or self.config.data["server_url"]
         )
         self.config.data["server_url"] = LoginForm.remove_trailing_slash(
-            server_url.strip()
+            trim_edges(server_url)
         )
 
         self.config.data["cipher_enabled"] = LoginForm.str_to_bool(
