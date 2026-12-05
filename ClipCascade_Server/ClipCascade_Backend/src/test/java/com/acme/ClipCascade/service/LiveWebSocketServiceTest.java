@@ -75,6 +75,7 @@ class LiveWebSocketServiceTest {
         when(logins.keepAlive("login-valid")).thenReturn(true);
 
         service.checkLoginSessions();
+        service.checkLoginSessions();
 
         // One failed check must not take the other logins' results with it,
         // in either direction.
@@ -82,10 +83,8 @@ class LiveWebSocketServiceTest {
         verify(valid, never()).close(any(CloseStatus.class));
         verify(ended).close(any(CloseStatus.class));
 
-        // The failed login is asked about again on the next round.
-        service.checkLoginSessions();
+        // The failed login is asked about again on every round.
         verify(logins, times(2)).keepAlive("login-unknown");
-        verify(unknown, never()).close(any(CloseStatus.class));
     }
 
     @Test
@@ -108,10 +107,11 @@ class LiveWebSocketServiceTest {
 
         service.checkLoginSessions();
         service.checkLoginSessions();
+        service.checkLoginSessions();
 
-        // One lookup per login, however many sockets it has; closed sockets
-        // are not looked up again.
-        verify(logins, times(1)).keepAlive("login-1");
+        // One lookup per login and round, however many sockets it has; closed
+        // sockets are not looked up again.
+        verify(logins, times(2)).keepAlive("login-1");
         verify(first, times(1)).close(any(CloseStatus.class));
         verify(second, times(1)).close(any(CloseStatus.class));
     }
@@ -122,10 +122,45 @@ class LiveWebSocketServiceTest {
         when(logins.keepAlive("login-1")).thenReturn(false);
 
         service.checkLoginSessions();
+        service.checkLoginSessions();
 
         var status = org.mockito.ArgumentCaptor.forClass(CloseStatus.class);
         verify(session).close(status.capture());
         assertEquals(1008, status.getValue().getCode());
+    }
+
+    @Test
+    void oneMissedRoundIsNotEnoughToClose() throws Exception {
+        WebSocketSession session = socket("s1", "login-1", "alice");
+        when(logins.keepAlive("login-1")).thenReturn(false, true, false, false);
+
+        service.checkLoginSessions();
+        verify(session, never()).close(any(CloseStatus.class));
+
+        // Found again: the miss is forgotten, so the next one starts over.
+        service.checkLoginSessions();
+        service.checkLoginSessions();
+        verify(session, never()).close(any(CloseStatus.class));
+
+        service.checkLoginSessions();
+        verify(session).close(any(CloseStatus.class));
+    }
+
+    @Test
+    void socketSurvivesARoundThatRacesALoginOnTheSameSession() throws Exception {
+        WebSocketSession session = socket("s1", "old-id", "alice");
+        // The round reads the old id just after the login renamed it, and the
+        // new id before the login's response has stored it.
+        when(logins.keepAlive("old-id")).thenReturn(false);
+        when(logins.keepAlive("new-id")).thenReturn(true);
+
+        service.checkLoginSessions();
+        service.onLoginIdChanged(new SessionFixationProtectionEvent(
+                new UsernamePasswordAuthenticationToken("alice", null), "old-id", "new-id"));
+        service.checkLoginSessions();
+        service.checkLoginSessions();
+
+        verify(session, never()).close(any(CloseStatus.class));
     }
 
     @Test

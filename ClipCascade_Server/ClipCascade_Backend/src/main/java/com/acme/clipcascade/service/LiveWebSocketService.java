@@ -28,6 +28,8 @@ import org.springframework.web.socket.server.support.HttpSessionHandshakeInterce
 @Service
 public class LiveWebSocketService {
     private static final Logger logger = LoggerFactory.getLogger(LiveWebSocketService.class);
+    /** Set on a socket whose login the previous check round did not find. */
+    private static final String LOGIN_MISSED_ONCE = LiveWebSocketService.class.getName() + ".loginMissedOnce";
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
     private final LoginSessions loginSessions;
 
@@ -53,11 +55,17 @@ public class LiveWebSocketService {
      * Ties every open socket to the HTTP login it was opened with.
      *
      * The login used to be checked only while a socket connected, so a socket
-     * outlived its session for as long as it stayed open. Each round closes
-     * the sockets whose login has ended for any reason, and restarts the idle
-     * timeout of the logins that still have a socket: a connected client makes
-     * no HTTP requests, and must not be logged out for being idle while it is
-     * connected. Once its last socket closes, the timeout runs as usual.
+     * outlived its session for as long as it stayed open. Each round restarts
+     * the idle timeout of the logins that still have a socket: a connected
+     * client makes no HTTP requests, and must not be logged out for being idle
+     * while it is connected. Once its last socket closes, the timeout runs as
+     * usual.
+     *
+     * A socket is closed when two rounds in a row do not find its login. One
+     * miss is not proof: logging in again on a session gives it a new id at
+     * once, but a database-backed session is stored under that id only when
+     * the login response is committed, so a round in between finds neither
+     * id. Logout and revocation close sockets directly and do not wait.
      */
     @Scheduled(fixedDelayString = "${app.websocket.session-check-interval-ms:20000}",
             initialDelayString = "${app.websocket.session-check-interval-ms:20000}")
@@ -75,8 +83,14 @@ public class LiveWebSocketService {
         Exception firstFailure = null;
         for (Map.Entry<String, List<WebSocketSession>> login : socketsByLogin.entrySet()) {
             try {
-                if (!loginSessions.keepAlive(login.getKey())) {
-                    ended.addAll(login.getValue());
+                if (loginSessions.keepAlive(login.getKey())) {
+                    login.getValue().forEach(session -> session.getAttributes().remove(LOGIN_MISSED_ONCE));
+                } else {
+                    for (WebSocketSession session : login.getValue()) {
+                        if (session.getAttributes().putIfAbsent(LOGIN_MISSED_ONCE, Boolean.TRUE) != null) {
+                            ended.add(session);
+                        }
+                    }
                 }
             } catch (IOException | RuntimeException ex) {
                 // A failed lookup says nothing about the login. Leave its
