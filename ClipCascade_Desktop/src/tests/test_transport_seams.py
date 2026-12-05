@@ -413,17 +413,19 @@ class P2PSeamTests(unittest.TestCase):
                 "type": "text",
                 "metadata": {
                     "id": fragment_id, "isFragmented": True, "index": index,
-                    "totalFragments": 5, "combinedRawPayloadSizeInBytes": 50,
+                    "totalFragments": 7, "combinedRawPayloadSizeInBytes": 50,
                     "wireSizeInBytes": 10 ** 9,
                 },
             })
 
-        self.receiver._receive(fragment(0), "peer-A")
-        self.receiver._receive(fragment(1), "peer-A")
+        # The cap is limit x FRAME_EXPANSION (800 bytes here), whatever the
+        # sender declares: four 200-byte fragments fit, the fifth does not.
+        for index in range(4):
+            self.receiver._receive(fragment(index), "peer-A")
         self.assertIn(fragment_id, self.receiver.receiving_fragments)
-        self.receiver._receive(fragment(2), "peer-A")
+        self.receiver._receive(fragment(4), "peer-A")
         self.assertNotIn(fragment_id, self.receiver.receiving_fragments)
-        self.receiver._receive(fragment(3), "peer-A")
+        self.receiver._receive(fragment(5), "peer-A")
         self.assertEqual(self.receiver.receiving_fragments, {})
         self.assertEqual(self._delivered(), [])
 

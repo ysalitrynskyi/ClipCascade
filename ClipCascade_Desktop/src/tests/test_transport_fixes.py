@@ -278,6 +278,61 @@ class P2PFragmentedSkewTests(unittest.TestCase):
         self.assertEqual(len(self.receiver.notification_manager.wait_for(1)), 1)
 
 
+class P2PWireCapTests(unittest.TestCase):
+    def setUp(self):
+        self.key = os.urandom(32)
+
+    def _pair(self, limit):
+        sender = seams._bare_p2p(FakeConfig(
+            self.key, "device-A", max_clipboard_size_local_limit_bytes=limit
+        ))
+        receiver = seams._bare_p2p(FakeConfig(
+            self.key, "device-B", max_clipboard_size_local_limit_bytes=limit
+        ))
+        channel = seams.FakeChannel()
+        sender.data_channels = {"peer-B": channel}
+        return sender, receiver, channel
+
+    def test_text_that_expands_more_than_four_times_still_arrives(self):
+        limit = 40000
+        sender, receiver, channel = self._pair(limit)
+        # Control characters take six bytes each once JSON-escaped, and
+        # encryption adds a third on top: within the limit as content, about
+        # eight times larger on the wire.
+        text = "\x01" * 30000
+        asyncio.run(sender._send(text, "text"))
+        wire = sum(len(json.loads(body)["payload"].encode("utf-8")) for body in channel.sent)
+        self.assertGreater(wire, limit * 4)
+        self.assertLessEqual(wire, limit * FRAME_EXPANSION)
+        for body in channel.sent:
+            receiver._receive(body, "peer-A")
+        delivered = [
+            call.kwargs.get("content")
+            for call in receiver.clipboard_manager.content_to_clipboard.call_args_list
+        ]
+        self.assertEqual(delivered, [text])
+
+    def test_cap_is_the_shared_expansion_factor(self):
+        limit = 1000
+        _, receiver, _ = self._pair(limit)
+        fragment_id = str(uuid.uuid4())
+
+        def fragment(index):
+            return json.dumps({
+                "payload": "y" * 1000, "type": "text",
+                "metadata": {
+                    "id": fragment_id, "isFragmented": True, "index": index,
+                    "totalFragments": 20, "combinedRawPayloadSizeInBytes": 500,
+                },
+            })
+
+        for index in range(FRAME_EXPANSION):
+            receiver._receive(fragment(index), "peer-A")
+        self.assertIn(fragment_id, receiver.receiving_fragments)
+        receiver._receive(fragment(FRAME_EXPANSION), "peer-A")
+        self.assertNotIn(fragment_id, receiver.receiving_fragments)
+
+
 class TrustStoreFileTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp()

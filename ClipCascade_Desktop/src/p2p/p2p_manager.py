@@ -15,7 +15,8 @@ from utils import binary_protocol as binary
 from utils.reconnect import ReconnectMixin
 from utils.transfer_flow import send_shared_fragments, TransferSuperseded
 from utils.transfer_limits import (valid_size, receive_limit, capability_message,
-                                  read_capability, allows_content, metadata_size, content_size)
+                                  read_capability, allows_content, metadata_size, content_size,
+                                  FRAME_EXPANSION)
 from utils.cipher_manager import CipherManager
 from clipboard.clipboard_manager import ClipboardManager
 from utils.notification_manager import NotificationManager
@@ -1398,7 +1399,10 @@ class P2PManager(ReconnectMixin, WSInterface):
                 # lower the cap, never raise it. Trusting it outright let a
                 # sender set the very limit that was meant to bound it.
                 declared = metadata.get("wireSizeInBytes")
-                hard_limit = limit * 4
+                # The same expansion factor as the STOMP frame cap, so text
+                # that expands heavily when escaped and encrypted is not
+                # accepted by one transport and dropped by the other.
+                hard_limit = limit * FRAME_EXPANSION
                 if isinstance(declared, int) and not isinstance(declared, bool) and declared > 0:
                     wire_limit = min(declared, hard_limit)
                 else:
