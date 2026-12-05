@@ -449,7 +449,13 @@ class TaskbarPanel:
         self.update_menu()
 
     def _open_homepage(self, icon, item):
-        self.open_webbrowser(self.config.data["server_url"])
+        try:
+            # Opened in the browser, so it gets the same check as a request.
+            url = Config.normalize_server_url(self.config.data["server_url"])
+        except ValueError as error:
+            self._show_tray_message(f"The saved server URL is not valid: {error}")
+            return
+        self.open_webbrowser(url)
 
     def _open_github(self, icon, item):
         self.open_webbrowser(self.github_url)

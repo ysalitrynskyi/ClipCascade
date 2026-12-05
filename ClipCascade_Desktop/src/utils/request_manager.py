@@ -18,6 +18,15 @@ class RequestManager:
     def _verify(self):
         return requests_verify_arg(self.config)
 
+    def _server_url(self) -> str:
+        """
+        The configured server URL, checked and normalised.
+
+        Every request to the server is built from this value, never from the
+        stored text, so nothing is sent to a host the URL policy did not see.
+        """
+        return Config.normalize_server_url(self.config.data["server_url"])
+
     @staticmethod
     def format_cookie(cookie: dict) -> str:
         """
@@ -33,8 +42,7 @@ class RequestManager:
 
     def login(self) -> tuple[bool, str, dict]:
         try:
-            server_url = self.config.data["server_url"]
-            Config.validate_server_url(server_url)
+            server_url = self._server_url()
             login_url = server_url + LOGIN_URL
             session = requests.Session()
 
@@ -112,7 +120,7 @@ class RequestManager:
     def maxsize(self) -> int:
         try:
             response = RequestManager.get(
-                url=self.config.data["server_url"] + MAXSIZE_URL,
+                url=self._server_url() + MAXSIZE_URL,
                 headers={
                     "Cookie": RequestManager.format_cookie(self.config.data["cookie"])
                 },
@@ -132,7 +140,7 @@ class RequestManager:
     def get_server_mode(self) -> str:
         try:
             response = RequestManager.get(
-                url=self.config.data["server_url"] + SERVER_MODE_URL,
+                url=self._server_url() + SERVER_MODE_URL,
                 headers={
                     "Cookie": RequestManager.format_cookie(self.config.data["cookie"])
                 },
@@ -150,7 +158,7 @@ class RequestManager:
     def get_stun_url(self) -> str:
         try:
             response = RequestManager.get(
-                url=self.config.data["server_url"] + STUN_URL,
+                url=self._server_url() + STUN_URL,
                 headers={
                     "Cookie": RequestManager.format_cookie(self.config.data["cookie"])
                 },
@@ -181,7 +189,7 @@ class RequestManager:
     def logout(self):
         try:
             response = RequestManager.post(
-                url=self.config.data["server_url"] + LOGOUT_URL,
+                url=self._server_url() + LOGOUT_URL,
                 data={"_csrf": self.config.data["csrf_token"]},
                 headers={
                     "Cookie": RequestManager.format_cookie(self.config.data["cookie"])
@@ -196,7 +204,7 @@ class RequestManager:
     def get_csrf_token(self) -> str:
         try:
             response = RequestManager.get(
-                url=self.config.data["server_url"] + CSRF_URL,
+                url=self._server_url() + CSRF_URL,
                 headers={
                     "Cookie": RequestManager.format_cookie(self.config.data["cookie"])
                 },

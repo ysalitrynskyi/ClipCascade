@@ -10,11 +10,12 @@ def discover_server(config, request_manager):
     # The session cookie goes out with every request below, so the saved
     # server URL must pass the cleartext/mesh policy before anything is sent.
     # A DATA file is user-writable and must not be able to point it elsewhere.
-    Config.validate_server_url(data["server_url"])
+    # Requests are built from the normalised form, not from the stored text.
+    server_url = Config.normalize_server_url(data["server_url"])
 
     def fetch(path):
         response = request_manager.get(
-            url=data["server_url"].rstrip("/") + path,
+            url=server_url + path,
             headers={"Cookie": request_manager.format_cookie(data["cookie"]),
                      "Cache-Control": "no-cache"},
             verify=request_manager._verify(), timeout=10,
@@ -40,7 +41,7 @@ def discover_server(config, request_manager):
                 # Rebuild the socket URL from the validated server URL rather
                 # than trusting the cached one, which would carry the cookie.
                 endpoint = WEBSOCKET_ENDPOINT_P2P if data["server_mode"] == "P2P" else WEBSOCKET_ENDPOINT
-                data["websocket_url"] = Config.convert_to_websocket_url(data["server_url"], endpoint)
+                data["websocket_url"] = Config.convert_to_websocket_url(server_url, endpoint)
                 return
         raise
     if mode not in ("P2P", "P2S"):
@@ -62,6 +63,6 @@ def discover_server(config, request_manager):
             raise ValueError("Invalid server clipboard size limit")
         settings.update(stun_url="", maxsize=limit)
         endpoint = WEBSOCKET_ENDPOINT
-    settings["websocket_url"] = Config.convert_to_websocket_url(data["server_url"], endpoint)
+    settings["websocket_url"] = Config.convert_to_websocket_url(server_url, endpoint)
     # Publish only after every required request succeeds.
     data.update(settings)

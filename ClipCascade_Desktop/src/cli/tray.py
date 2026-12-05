@@ -307,7 +307,13 @@ class TaskbarPanel:
         self.update_menu()
 
     def _open_homepage(self):
-        TaskbarPanel.open_webbrowser(self.config.data["server_url"])
+        try:
+            # Opened in the browser, so it gets the same check as a request.
+            url = Config.normalize_server_url(self.config.data["server_url"])
+        except ValueError as error:
+            CustomDialog(f"The saved server URL is not valid: {error}", msg_type="error").mainloop()
+            return
+        TaskbarPanel.open_webbrowser(url)
 
     def _open_github(self):
         TaskbarPanel.open_webbrowser(self.github_url)

@@ -1,12 +1,11 @@
 import base64
-import ipaddress
 import json
 import logging
 import os
 import re
 import tempfile
-from urllib.parse import urlparse
 from core.constants import *
+from core import server_url
 from utils import secret_storage
 
 
@@ -400,112 +399,39 @@ class Config:
     @staticmethod
     def _is_private_or_mesh_host(host: str) -> bool:
         """
-        True for loopback, RFC1918 LAN, link-local, and Tailscale CGNAT / MagicDNS.
-
-        Tailscale uses 100.64.0.0/10 (CGNAT) and *.ts.net MagicDNS names.
-        HTTP over those is common for self-host; encryption is at the Tailscale wire.
+        True for hosts that may be reached over plain HTTP: loopback, RFC1918
+        LAN, Tailscale CGNAT / MagicDNS and IPv6 unique-local addresses.
         """
-        if not host:
+        if not host or not isinstance(host, str):
             return False
-        host = host.lower().rstrip(".")
-        if host == "localhost" or host.endswith(".localhost"):
-            return True
-        # Tailscale MagicDNS. Suffix only: "ts.net" itself is a real,
-        # internet-routable domain, so treating the bare apex as mesh would
-        # permit cleartext to a public host. Mobile networkPolicy.js has always
-        # matched only the suffix; this keeps the two in step.
-        if host.endswith(".ts.net"):
-            return True
         try:
-            ip = ipaddress.ip_address(host)
+            parsed = server_url.parse_server_url(
+                f"http://[{host}]" if ":" in host else f"http://{host}"
+            )
         except ValueError:
             return False
-        # Python lists ::ffff:0:0/96 among the IPv6 private networks, so an
-        # IPv4-mapped *public* address such as ::ffff:8.8.8.8 reports
-        # is_private == True. Judge the embedded IPv4 address instead, or
-        # http://[::ffff:8.8.8.8] would be accepted as a private host.
-        mapped = getattr(ip, "ipv4_mapped", None)
-        if mapped is not None:
-            ip = mapped
-        if ip.is_loopback or ip.is_link_local or ip.is_private:
-            return True
-        # Tailscale CGNAT (also covered by is_private in Python 3 for 100.64/10?
-        # CPython treats 100.64/10 as is_private=True since 3.8. Still be explicit.)
-        if isinstance(ip, ipaddress.IPv4Address):
-            if ip in ipaddress.ip_network("100.64.0.0/10"):
-                return True
-        return False
+        return server_url.is_private_or_mesh_host(parsed)
 
     @staticmethod
-    def _allows_insecure_http(input_url: str) -> bool:
-        parsed = urlparse(input_url)
-        if parsed.scheme.lower() != "http":
-            return True
+    def normalize_server_url(input_url: str) -> str:
+        """
+        Validate a server URL and return it as scheme://host[:port].
 
-        host = (parsed.hostname or "").lower()
-        if os.environ.get("CLIPCASCADE_ALLOW_INSECURE_HTTP", "").lower() == "true":
-            return True
-        # Explicit opt-in for Tailscale/LAN HTTP (default: allow private/mesh hosts).
-        allow_private = os.environ.get(
-            "CLIPCASCADE_ALLOW_PRIVATE_HTTP", "true"
-        ).lower()
-        if allow_private in {"0", "false", "no"}:
-            # Strict mode: only loopback unless ALLOW_INSECURE_HTTP.
-            try:
-                ip = ipaddress.ip_address(host)
-                return ip.is_loopback
-            except ValueError:
-                return host == "localhost"
-
-        return Config._is_private_or_mesh_host(host)
+        Every request and the WebSocket URL are built from this form, so the
+        text that was checked is the text that is used.
+        """
+        return server_url.normalize_server_url(input_url)
 
     @staticmethod
     def validate_server_url(input_url: str):
-        if not input_url or not isinstance(input_url, str):
-            raise ValueError("Invalid URL provided")
-
-        # Normalise once and reuse. Passing the raw string on to the HTTP check
-        # would re-parse it differently: urlparse(" http://evil.com") yields an
-        # empty scheme, so the insecure-HTTP guard would not fire at all.
-        normalized = re.sub(r"/+$", "", input_url.strip())
-        parsed = urlparse(normalized)
-        if not parsed.hostname:
-            raise ValueError("Server URL must include a hostname")
-        if parsed.username or parsed.password:
-            raise ValueError("Server URL must not include embedded credentials")
-        if parsed.query or parsed.fragment:
-            raise ValueError("Server URL must not include query or fragment components")
-        if parsed.path not in {"", "/"}:
-            raise ValueError("Server URL must not include a path")
-        if parsed.scheme.lower() not in {"http", "https"}:
-            raise ValueError(f"Unsupported protocol in URL: {input_url}")
-        if parsed.scheme.lower() == "http" and not Config._allows_insecure_http(
-            normalized
-        ):
-            raise ValueError(
-                "Refusing insecure HTTP for non-private server. "
-                "Use HTTPS, a Tailscale/LAN address (100.x / *.ts.net / RFC1918), "
-                "or set CLIPCASCADE_ALLOW_INSECURE_HTTP=true."
-            )
+        server_url.normalize_server_url(input_url)
 
     @staticmethod
     def convert_to_websocket_url(input_url: str, endpoint: str = None) -> str:
-        # Trim whitespace and remove trailing slashes
-        input_url = re.sub(r"/+$", "", input_url.strip())
-        Config.validate_server_url(input_url)
-        parsed = urlparse(input_url)
-
-        # Determine protocol and convert
-        if parsed.scheme.lower() == "https":
-            ws_url = parsed._replace(scheme="wss").geturl()
-        elif parsed.scheme.lower() == "http":
-            ws_url = parsed._replace(scheme="ws").geturl()
-        else:
-            raise ValueError(f"Unsupported protocol in URL: {input_url}")
-
+        normalized = server_url.normalize_server_url(input_url)
+        # "http" -> "ws", "https" -> "wss"
+        ws_url = "ws" + normalized[len("http"):]
         if endpoint is not None:
             # Append the WebSocket endpoint and remove any trailing slash
-            ws_url += endpoint
-            ws_url = re.sub(r"/+$", "", ws_url)
-
+            ws_url = re.sub(r"/+$", "", ws_url + endpoint)
         return ws_url
