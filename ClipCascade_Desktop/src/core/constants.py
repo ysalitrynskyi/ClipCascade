@@ -214,7 +214,7 @@ STUN_URL = "/stun-url"
 
 VERSION_URL = "https://raw.githubusercontent.com/ysalitrynskyi/ClipCascade/main/version.json"
 RELEASE_URL = "https://github.com/ysalitrynskyi/ClipCascade/releases"
-GITHUB_URL = "https://github.com/Sathvik-Rao/ClipCascade"
+GITHUB_URL = "https://github.com/ysalitrynskyi/ClipCascade"
 APP_NAME = "ClipCascade"
 HELP_URL = f"{GITHUB_URL}/blob/main/README.md"
 METADATA_URL = "https://raw.githubusercontent.com/Sathvik-Rao/ClipCascade/main/metadata.json"
