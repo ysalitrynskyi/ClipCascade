@@ -410,6 +410,46 @@ class ClockSkewTests(unittest.TestCase):
         with self.assertRaises(protocol_v2.ClockSkewRejected):
             unwrap_inbound(self._envelope(sent))
 
+    def _encrypted(self, cipher, counter):
+        config = MagicMock()
+        config.data = {"device_id": "dev", "send_counter": counter - 1}
+        return wrap_outbound(
+            payload="x", payload_type="text", config_data=config.data,
+            cipher_manager=cipher, cipher_enabled=True,
+        )
+
+    def _skew_of(self, envelope, cipher, cache, received_at_ms):
+        try:
+            unwrap_inbound(
+                dict(envelope), cipher_manager=cipher, cipher_enabled=True,
+                replay_cache=cache, received_at_ms=received_at_ms,
+            )
+        except protocol_v2.ClockSkewRejected:
+            return "skew"
+        except ValueError:
+            return "refused"
+        return "accepted"
+
+    def test_with_encryption_only_a_genuine_new_message_reports_skew(self):
+        cipher, cache = _cipher(), ReplayCache()
+        envelope = self._encrypted(cipher, 5)
+        late = envelope["ts"] + 11 * 60 * 1000
+        # Sent by a device whose clock is wrong: the user is told.
+        self.assertEqual(self._skew_of(envelope, cipher, cache, late), "skew")
+        # Refused without being recorded, so it does not count as seen.
+        self.assertTrue(cache.would_accept("dev", envelope["counter"]))
+        # The relay replays a frame that was delivered earlier: refused, but
+        # not reported as a clock problem.
+        self.assertEqual(self._skew_of(envelope, cipher, cache, envelope["ts"]), "accepted")
+        self.assertEqual(self._skew_of(envelope, cipher, cache, late), "refused")
+        # An old timestamp on a frame that does not authenticate: the same.
+        forged = dict(self._encrypted(cipher, 6), ts=envelope["ts"] - 11 * 60 * 1000)
+        self.assertEqual(self._skew_of(forged, cipher, cache, envelope["ts"]), "refused")
+        other_key = self._encrypted(_cipher(), 7)
+        self.assertEqual(
+            self._skew_of(other_key, cipher, cache, other_key["ts"] + 11 * 60 * 1000), "refused"
+        )
+
     def test_window_is_ten_minutes_either_way(self):
         self.assertEqual(MAX_CLOCK_SKEW_MS, 600_000)
         base = 1_780_000_000_000

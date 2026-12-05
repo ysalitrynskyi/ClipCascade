@@ -44,13 +44,32 @@ export class ReplayCache {
     this.senders = new Map();
   }
 
+  static valid(senderDeviceId, counter) {
+    return (
+      Boolean(senderDeviceId) &&
+      typeof counter === 'number' &&
+      Number.isSafeInteger(counter) &&
+      counter >= 1
+    );
+  }
+
+  /** What accept() would answer, without recording anything. */
+  wouldAccept(senderDeviceId, counter) {
+    if (!ReplayCache.valid(senderDeviceId, counter)) {
+      return false;
+    }
+    const entry = this.senders.get(senderDeviceId);
+    if (!entry) {
+      return true;
+    }
+    return (
+      !entry.seen.has(counter) &&
+      (entry.last == null || counter > entry.last - this.max)
+    );
+  }
+
   accept(senderDeviceId, counter) {
-    if (
-      !senderDeviceId ||
-      typeof counter !== 'number' ||
-      !Number.isSafeInteger(counter) ||
-      counter < 1
-    ) {
+    if (!ReplayCache.valid(senderDeviceId, counter)) {
       return false;
     }
 
@@ -579,7 +598,13 @@ export async function unwrapInbound(args) {
   ) {
     throw new Error('Invalid v2 envelope metadata');
   }
-  if (Math.abs(receivedAt - ts) > MAX_CLOCK_SKEW_MS) {
+  // A timestamp outside the window is always refused. With encryption on,
+  // the refusal is reported as clock skew, which tells the user, only for a
+  // message that authenticates and is not a replay: otherwise the relay could
+  // raise that notice with any old or forged frame. Without encryption
+  // nothing can be authenticated, so it is reported at once.
+  const skewed = Math.abs(receivedAt - ts) > MAX_CLOCK_SKEW_MS;
+  if (skewed && !cipherEnabled) {
     throw new Error(CLOCK_SKEW_MESSAGE);
   }
   if (localDeviceId && sender === localDeviceId) {
@@ -634,6 +659,13 @@ export async function unwrapInbound(args) {
           'Upgrade all devices to 3.2.0+, or enable allowLegacyV1.',
       );
     }
+  }
+
+  if (skewed) {
+    if (replayCache && !replayCache.wouldAccept(sender, counter)) {
+      throw new Error('Replay or stale counter rejected');
+    }
+    throw new Error(CLOCK_SKEW_MESSAGE);
   }
 
   // Admitted last: only a message that already authenticated under our key

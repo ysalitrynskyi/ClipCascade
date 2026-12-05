@@ -146,15 +146,28 @@ class ReplayCache:
         # sender_device_id -> {"seen": set[int], "heap": list[int], "last": int | None}
         self._senders: OrderedDict[str, dict] = OrderedDict()
 
-    def accept(self, sender_device_id: str, counter: int) -> bool:
+    @staticmethod
+    def _valid(sender_device_id, counter) -> bool:
         # bool is a subclass of int; reject it explicitly.
-        if (
-            not sender_device_id
-            or isinstance(counter, bool)
+        return bool(sender_device_id) and not (
+            isinstance(counter, bool)
             or not isinstance(counter, int)
             or counter < MIN_COUNTER
             or counter > MAX_COUNTER
-        ):
+        )
+
+    def would_accept(self, sender_device_id: str, counter: int) -> bool:
+        """What accept() would answer, without recording anything."""
+        if not self._valid(sender_device_id, counter):
+            return False
+        entry = self._senders.get(sender_device_id)
+        if entry is None:
+            return True
+        last = entry["last"]
+        return counter not in entry["seen"] and (last is None or counter > last - self._max)
+
+    def accept(self, sender_device_id: str, counter: int) -> bool:
+        if not self._valid(sender_device_id, counter):
             return False
 
         entry = self._senders.get(sender_device_id)
@@ -462,7 +475,13 @@ def unwrap_inbound(
         raise ValueError("Invalid timestamp")
 
     now = received_at_ms if received_at_ms is not None else int(time.time() * 1000)
-    if abs(now - ts_ms) > MAX_CLOCK_SKEW_MS:
+    # A timestamp outside the window is always refused. With encryption on,
+    # the refusal is reported as clock skew, which tells the user, only for a
+    # message that authenticates and is not a replay: otherwise the relay
+    # could raise that notice with any old or forged frame. Without
+    # encryption nothing can be authenticated, so it is reported at once.
+    skewed = abs(now - ts_ms) > MAX_CLOCK_SKEW_MS
+    if skewed and not cipher_enabled:
         raise ClockSkewRejected("Message timestamp outside allowed skew")
 
     if local_device_id and sender == local_device_id:
@@ -512,6 +531,11 @@ def unwrap_inbound(
                 "Rejected un-bound v2 ciphertext (metadata is not authenticated). "
                 "Upgrade all devices to 3.2.0+, or set allow_legacy_v1."
             )
+
+    if skewed:
+        if replay_cache is not None and not replay_cache.would_accept(sender, counter):
+            raise ValueError("Replay or stale counter rejected")
+        raise ClockSkewRejected("Message timestamp outside allowed skew")
 
     # Admitted last: only a message that already authenticated under our key
     # may touch replay state. Doing this earlier lets an unauthenticated peer

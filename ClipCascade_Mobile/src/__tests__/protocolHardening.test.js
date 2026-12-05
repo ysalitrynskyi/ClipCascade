@@ -298,6 +298,39 @@ describe('clock skew is judged at arrival', () => {
     await expect(unwrap(envelope, {receivedAt: 'yesterday'})).resolves.toBeTruthy();
   });
 
+  test('with encryption only a genuine new message reports skew', async () => {
+    const outcome = (envelope, replayCache, receivedAt, hashedPassword = KEY) =>
+      unwrapInbound({
+        body: envelope,
+        cipherEnabled: true,
+        hashedPassword,
+        replayCache,
+        receivedAt,
+      }).then(
+        () => 'accepted',
+        error => (isClockSkewRejection(error) ? 'skew' : 'refused'),
+      );
+    const replayCache = new ReplayCache();
+    const envelope = await wrap('x', {device_id: 'dev', send_counter: 4});
+    const late = envelope.ts + 11 * 60 * 1000;
+    // Sent by a device whose clock is wrong: the user is told.
+    expect(await outcome(envelope, replayCache, late)).toBe('skew');
+    // Refused without being recorded, so it does not count as seen.
+    expect(replayCache.wouldAccept('dev', envelope.counter)).toBe(true);
+    // The relay replays a frame that was delivered earlier: refused, but not
+    // reported as a clock problem.
+    expect(await outcome(envelope, replayCache, envelope.ts)).toBe('accepted');
+    expect(await outcome(envelope, replayCache, late)).toBe('refused');
+    // An old timestamp on a frame that does not authenticate: the same.
+    const next = await wrap('y', {device_id: 'dev', send_counter: 5});
+    const forged = {...next, ts: envelope.ts - 11 * 60 * 1000};
+    expect(await outcome(forged, replayCache, envelope.ts)).toBe('refused');
+    const otherKey = crypto.randomBytes(32).toString('base64');
+    expect(
+      await outcome(next, new ReplayCache(), next.ts + 11 * 60 * 1000, otherKey),
+    ).toBe('refused');
+  });
+
   test('wrapped rejections are still recognised', () => {
     expect(
       isClockSkewRejection(new Error(`Inbound message rejected: ${CLOCK_SKEW_MESSAGE}`)),
