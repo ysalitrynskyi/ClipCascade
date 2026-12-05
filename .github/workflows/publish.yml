@@ -5,6 +5,11 @@ name: Publish container image
 #
 # Fork-specific: this publishes to this repository's own namespace, so it is
 # deliberately not part of the upstream pull request.
+#
+# Nothing is pushed unless the whole CI workflow passed on the same commit, a
+# release tag names the version in version.json, and the image scan is clean.
+# Every pushed image gets a signed build provenance attestation:
+#   gh attestation verify oci://ghcr.io/OWNER/clipcascade:TAG -R OWNER/ClipCascade
 
 on:
   push:
@@ -16,17 +21,56 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+# One publish per ref at a time, so two pushes to main cannot race for :latest.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  source:
+    name: Commit and tag
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # v3.5.1-hardened.2 may only be published from a commit whose
+      # version.json says "release": "3.5.1".
+      - name: Check the tag against version.json
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/check-release-tag.py --version-file version.json -- "$TAG"
+      # Every later job checks out this exact commit, so all of them build and
+      # test the same code even if the branch moves meanwhile.
+      - name: Resolve the commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: CI
+    needs: source
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.source.outputs.sha }}
+
+  image:
+    name: Build, scan and push
+    needs: [source, tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
@@ -36,6 +80,7 @@ jobs:
 
       # The Dockerfile expects target/*.jar to already exist. The jar is
       # architecture-independent, so one build serves every platform below.
+      # The tests job already ran the test suite on this commit.
       - name: Build the server jar
         working-directory: ClipCascade_Server/ClipCascade_Backend
         run: sh ./mvnw -q -B -DskipTests package
@@ -46,35 +91,109 @@ jobs:
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # Registry names must be lowercase; the repository name is not.
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.name.outputs.image }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
             type=sha,format=short
 
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      # Each platform is built into the local Docker store and scanned before
+      # anything is pushed. The push below rebuilds from the same build cache,
+      # so it pushes the layers that were scanned; the check after it proves it.
+      - name: Build linux/amd64 for the scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ClipCascade_Server/ClipCascade_Backend
+          platforms: linux/amd64
+          load: true
+          tags: clipcascade-scan:amd64
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,scope=amd64,mode=max
+
+      - name: Build linux/arm64 for the scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ClipCascade_Server/ClipCascade_Backend
+          platforms: linux/arm64
+          load: true
+          tags: clipcascade-scan:arm64
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,scope=arm64,mode=max
+
+      # HIGH and CRITICAL findings with a fix fail the run here, before the
+      # registry login, unless .trivyignore lists them with a reason and a
+      # review date. Covers the OS packages and the Java libraries in the jar.
+      - name: Trivy vulnerability scan
+        run: bash scripts/trivy-scan.sh clipcascade-scan:amd64 clipcascade-scan:arm64
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ClipCascade_Server/ClipCascade_Backend
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=amd64
+            type=gha,scope=arm64
+
+      # A cache miss in the push (for example the base image tag moving between
+      # the builds) would publish layers nobody scanned. Compare the pushed
+      # layers with the scanned ones and fail loudly if they differ.
+      - name: Check the pushed image is the scanned one
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          pushed=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}')
+          status=0
+          for arch in amd64 arm64; do
+            scanned=$(docker image inspect "clipcascade-scan:$arch" --format '{{json .RootFS.Layers}}' | jq -c .)
+            published=$(echo "$pushed" | jq -c --arg p "linux/$arch" '.[$p].rootfs.diff_ids')
+            if [ "$scanned" != "$published" ]; then
+              echo "::error::linux/$arch layers of $IMAGE@$DIGEST differ from the scanned image"
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for organisation-owned repositories;
+          # this one belongs to a user account.
+          create-storage-record: false
 
       - name: Report what was published
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          echo "### Published" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "Platforms: linux/amd64, linux/arm64" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Published"
+            echo '```'
+            echo "$TAGS"
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo "Platforms: linux/amd64, linux/arm64"
+          } >> "$GITHUB_STEP_SUMMARY"
