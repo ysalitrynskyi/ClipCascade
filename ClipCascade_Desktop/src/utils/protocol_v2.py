@@ -11,6 +11,7 @@ AES-GCM AAD is not used for cross-client compatibility (RN AES-GCM has no AAD).
 from __future__ import annotations
 
 import base64
+import heapq
 import json
 import time
 import uuid
@@ -50,7 +51,7 @@ class ReplayCache:
     ):
         self._max = max_entries
         self._max_senders = max_senders
-        # sender_device_id -> {"seen": OrderedDict[int, None], "last": int | None}
+        # sender_device_id -> {"seen": set[int], "heap": list[int], "last": int | None}
         self._senders: OrderedDict[str, dict] = OrderedDict()
 
     def accept(self, sender_device_id: str, counter: int) -> bool:
@@ -66,7 +67,7 @@ class ReplayCache:
 
         entry = self._senders.get(sender_device_id)
         if entry is None:
-            entry = {"seen": OrderedDict(), "last": None}
+            entry = {"seen": set(), "heap": [], "last": None}
             self._senders[sender_device_id] = entry
             while len(self._senders) > self._max_senders:
                 self._senders.popitem(last=False)
@@ -79,9 +80,16 @@ class ReplayCache:
         if last is not None and counter <= last - self._max:
             return False
 
-        seen[counter] = None
+        seen.add(counter)
+        heap = entry["heap"]
+        heapq.heappush(heap, counter)
+        # Evict the lowest counter, never the oldest arrival. With messages
+        # out of order, the oldest arrival can still be inside the window
+        # below, and forgetting it would let its replay back in. The lowest
+        # counter of a full set is always at or below "last - max", so the
+        # window check keeps refusing it after it is forgotten.
         while len(seen) > self._max:
-            seen.popitem(last=False)
+            seen.discard(heapq.heappop(heap))
         if last is None or counter > last:
             entry["last"] = counter
         return True
