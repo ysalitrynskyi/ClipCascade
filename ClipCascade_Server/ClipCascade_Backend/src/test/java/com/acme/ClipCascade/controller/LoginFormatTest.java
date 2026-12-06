@@ -2,6 +2,7 @@ package com.acme.ClipCascade.controller;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
@@ -17,11 +18,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import com.acme.ClipCascade.support.LoginClient;
 import com.acme.clipcascade.ClipCascadeApplication;
 import com.acme.clipcascade.config.LoginPasswordEncoder;
+import com.acme.clipcascade.service.MyUserDetailsService;
 import com.acme.clipcascade.utils.LoginCredential;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -56,6 +60,12 @@ class LoginFormatTest {
 
     @Autowired
     private ApplicationContext context;
+
+    @Autowired
+    private MyUserDetailsService userDetailsService;
+
+    @Autowired
+    private LoginPasswordEncoder loginPasswordEncoder;
 
     private String storedPassword(String username) {
         return jdbc.queryForObject("SELECT password FROM users WHERE username = ?", String.class, username);
@@ -307,5 +317,43 @@ class LoginFormatTest {
 
         new LoginClient(port).login("carol2", LoginCredential.derive("carol2", password));
         assertRefused(new LoginClient(port).submitLogin("carol2", LoginCredential.derive("carol", password), null));
+    }
+
+    @Test
+    void anAccountMovesOnlyUnderExactlyItsOwnUsername() throws Exception {
+        String name = "padded-user";
+        String password = "an old password of the padded account";
+        createUser(name, password);
+        storeInFormat1(name, password);
+        String digest = LoginCredential.legacy(password);
+
+        // The login filter trims the username, so " padded-user " finds the account,
+        // but a credential derived from the padded name must not replace its password.
+        for (String typed : List.of(name + " ", " " + name, name + "\t")) {
+            assertRefused(new LoginClient(port).submitLogin(typed, LoginCredential.derive(typed, password), digest));
+            assertTrue(LoginPasswordEncoder.isLegacy(storedPassword(name)), typed);
+        }
+
+        assertSignedIn(new LoginClient(port).submitLogin(name, LoginCredential.derive(name, password), digest));
+        assertTrue(storedPassword(name).startsWith(LoginPasswordEncoder.PREFIX));
+    }
+
+    @Test
+    void aMoveKeepsAPasswordSetWhileTheSignInWasChecked() throws Exception {
+        String name = "reset-user";
+        String password = "an old password of the reset account";
+        createUser(name, password);
+        storeInFormat1(name, password);
+        UserDetails checked = userDetailsService.loadUserByUsername(name);
+
+        String newCredential = LoginCredential.derive(name, "the password an administrator set");
+        String setMeanwhile = loginPasswordEncoder.encode(newCredential);
+        assertEquals(1, jdbc.update("UPDATE users SET password = ? WHERE username = ?", setMeanwhile, name));
+
+        String moving = loginPasswordEncoder.encode(LoginCredential.derive(name, password));
+        assertThrows(BadCredentialsException.class, () -> userDetailsService.updatePassword(checked, moving));
+        assertEquals(setMeanwhile, storedPassword(name));
+
+        new LoginClient(port).login(name, newCredential);
     }
 }

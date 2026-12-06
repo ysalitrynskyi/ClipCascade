@@ -162,10 +162,14 @@ so the first format 2 sign-in of a format 1 account proves the old password once
 3. A client that has the typed password repeats the request with
    `legacy_password = lowercase-hex(SHA3-512(UTF-8(password)))`, reusing the same session and
    CSRF token.
-4. The server checks `legacy_password` against the stored format 1 hash. If it matches, it
-   stores `{login2}` + `bcrypt(credential)` in the same transaction as the sign-in, and the
-   account never accepts a format 1 value again. If it does not match, the usual failure
-   (`302 /login?error`) is returned and counted.
+4. The server checks `legacy_password` against the stored format 1 hash, and that the username
+   was submitted exactly as stored: the login filter trims it before the lookup, and a
+   credential derived from a padded name would lock out every device that types the real one.
+   If both hold, it stores `{login2}` + `bcrypt(credential)`, but only if the stored value is
+   still the one it checked (an administrator may have set a new password meanwhile, or
+   another sign-in may have moved the account first; then that value stays and this sign-in
+   fails). From then on the account never accepts a format 1 value. If a check fails, the
+   usual failure (`302 /login?error`) is returned and counted.
 
 Rules for clients:
 

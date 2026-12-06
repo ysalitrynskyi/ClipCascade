@@ -90,7 +90,9 @@ Secure attributes; never decode or invent it.
      password stored by a server older than v3.5.1-hardened.3. Send the same
      request once more, with the same cookies and token, adding `legacy_password`:
      the lowercase hexadecimal SHA3-512 digest of the UTF-8 password (not
-     Keccak-512). If it matches, the server stores the format 2 credential and
+     Keccak-512), with the username exactly as the account has it (a padded
+     username is refused). If it matches and the stored password has not changed
+     since the server checked it, the server stores the format 2 credential and
      never accepts the digest for this account again. Send it only during a
      sign-in with a password the user has just typed, never from a stored value,
      and never for an account you have already signed in to with format 2.
