@@ -48,13 +48,32 @@ encryption key are now derived separately. Design, protocol and reasoning:
   removes one left in its session, and at start a server with persistent sessions deletes such
   records that an earlier build left.
 
+**Security review**
+
+A separate security review of the change found no bypass, downgrade or credential leak, and two
+low-severity flaws in the move from format 1, both fixed:
+
+- An account moves to format 2 only when its username was submitted exactly as stored. Spring
+  Security trims the username before it looks the account up, while every client derives the
+  credential from the name as typed. A move started with `alice ` therefore stored a credential
+  that only `alice ` could match, and every device that typed `alice` was refused from then on
+  as if its password were wrong. Such a move is now rejected like a wrong password, and the
+  account stays in format 1.
+- The move is written only if the stored password is still the value that was checked. Before,
+  a password that an administrator set while a sign-in was being checked was silently replaced.
+
+The Android username field also no longer autocorrects or spell-checks, like the web pages, so
+the keyboard does not add the trailing space that set off the first flaw.
+
 **Tests**
 
 - Server: the credential against fixed vectors and the JDK's own PBKDF2; the password encoder;
   sign-in, the move from format 1, a refused move, `426`, `400`, sign-up, password changes and
   renames against an H2 database in PostgreSQL mode with sessions kept in it, including a check
-  that no attempt leaves its values in a session. CI also runs the web pages' credential code
-  under Node against the same vectors (`src/test/js/login-credential.test.mjs`).
+  that no attempt leaves its values in a session. A move under a padded username is refused and
+  leaves the account in format 1, and a move after the stored value changed fails and keeps the
+  new value. CI also runs the web pages' credential code under Node against the same vectors
+  (`src/test/js/login-credential.test.mjs`).
 - Desktop and mobile: the vectors, every server answer above, the remembered moved accounts,
   discarded format 1 logins, and signing in again with a saved credential.
 - End to end, on a build of the same change: a local server started on a database that the server
