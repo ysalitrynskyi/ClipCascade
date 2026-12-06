@@ -14,8 +14,9 @@ apps are unchanged, so v3.5.1-hardened.3 desktops need no update.
 - An account moves to format 2 only when its username was submitted exactly as stored. Spring
   Security trims the username before it looks the account up, while every client derives the
   credential from the name as typed. A move started with `alice ` therefore stored a credential
-  that only `alice ` could match, and every device typing `alice` was locked out until an
-  administrator set a new password. Such a move is now refused like a wrong password.
+  that only `alice ` could match, and every device that typed `alice` was refused from then on
+  as if its password were wrong. Such a move is now rejected like a wrong password, and the
+  account stays in format 1.
 - The move is written only if the stored password is still the value that was checked. Before,
   a password that an administrator set while a sign-in was being checked was silently replaced.
 - Android: the username field no longer autocorrects or spell-checks, like the web pages, so the
