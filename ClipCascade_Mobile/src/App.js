@@ -35,7 +35,6 @@ import {
   isErrorWithCode,
 } from '@react-native-documents/picker';
 
-import { sha3_512 } from 'js-sha3';
 
 import {
   setDataInAsyncStorage,
@@ -49,7 +48,12 @@ import {GITHUB_URL, HELP_URL, openDonateLink} from './ProjectLinks';
 import {stopServiceRun} from './ServiceLifecycle';
 import {serviceStatus} from './ServiceStatus';
 import {LIMIT_UNITS, NO_LOCAL_LIMIT, formatClipboardLimit, parseClipboardLimit} from './ClipboardLimit';
-import {authenticateSession, parseLoginCsrfToken} from './LoginSession';
+import {authenticateSession, movedAccountsStore} from './LoginSession';
+import {
+  deriveLoginCredential,
+  isLoginCredential,
+  legacyLoginCredential,
+} from './LoginCredential';
 import {APP_VERSION} from './AppVersion';
 import {
   getDownloadDirectory,
@@ -652,11 +656,6 @@ export default function App() {
     }
   };
 
-  // SHA3-512 hash for password
-  const stringToSHA3_512LowercaseHex = async input => {
-    return sha3_512(input).toLowerCase();
-  };
-
   // Function to validate session
   const validateSession = async data_s => {
     try {
@@ -685,15 +684,22 @@ export default function App() {
     }
   };
 
-  // Login
-  const login = async (data_s, password_s) => {
+  // Login with sign-in format 2 (docs/LOGIN_FORMAT_2.md). legacyCredential
+  // is set only for a sign-in with the typed password: it lets the server move
+  // an account still stored in format 1. The fourth element of the result
+  // says that trying again cannot help.
+  const login = async (data_s, credential, legacyCredential = null) => {
     try {
       const authentication = await authenticateSession({
         fetchRequest: fetchTimeout,
         serverUrl: data_s.server_url,
         username: data_s.username,
-        password: password_s,
-        parseCsrfToken: parseLoginCsrfToken,
+        credential,
+        legacyCredential,
+        movedAccounts: movedAccountsStore(
+          getDataFromAsyncStorage,
+          setDataInAsyncStorage,
+        ),
       });
       if (authentication.ok) {
         // get CSRF token
@@ -717,9 +723,21 @@ export default function App() {
           data_s.hashed_password = '';
         }
 
-        return [true, 'Login successful: ' + authentication.status, data_s];
+        return [
+          true,
+          (authentication.moved
+            ? 'Login successful, account moved to the new sign-in format: '
+            : 'Login successful: ') + authentication.status,
+          data_s,
+        ];
       } else {
-        return [false, authentication.message, data_s];
+        const final = Boolean(
+          authentication.badCredentials ||
+            authentication.incompatible ||
+            authentication.upgradeRequired ||
+            authentication.upgradeRefused,
+        );
+        return [false, authentication.message, data_s, final];
       }
     } catch (error) {
       if (error.name === 'AbortError') {
@@ -1074,14 +1092,6 @@ export default function App() {
       // clear cookies if any
       await NativeBridgeModule.clearCookies();
 
-      let password_s = null;
-      if (pass === null) {
-        password_s = await stringToSHA3_512LowercaseHex(password);
-      } else {
-        // saved password
-        password_s = pass;
-      }
-
       // synchronous data instead of state hook data for instant updates
       let data_s;
       if (data_s_c !== null) {
@@ -1093,6 +1103,28 @@ export default function App() {
       // normalize + enforce private/mesh HTTP policy (Tailscale / LAN)
       data_s.server_url = validateServerUrl(data_s.server_url);
 
+      // Sign-in format 2 (docs/LOGIN_FORMAT_2.md): the server gets the
+      // credential derived from the username and password, never the password.
+      let password_s = null;
+      let legacyCredential = null;
+      if (pass === null) {
+        password_s = await deriveLoginCredential(data_s.username, password);
+        const typed = password;
+        legacyCredential = () => legacyLoginCredential(typed);
+      } else if (isLoginCredential(pass)) {
+        // saved credential
+        password_s = pass;
+      } else {
+        // A password saved by an older version is the format 1 digest, which
+        // cannot become a format 2 credential: the user signs in once more.
+        await setDataInAsyncStorage('password', '');
+        setPassword('');
+        setLoginStatusMessage(
+          '❌ This version no longer uses passwords saved by older versions. Enter your password and log in.',
+        );
+        return;
+      }
+
       await NativeModules.ServerTlsModule.configure(
         data_s.server_url,
         data_s.ssl_ca_bundle,
@@ -1102,8 +1134,12 @@ export default function App() {
       let loginResult;
       do {
         iteration++;
-        loginResult = await login(data_s, password_s);
-      } while (!loginResult[0] && iteration < MAX_LOGIN_AUTO_RETRY);
+        loginResult = await login(data_s, password_s, legacyCredential);
+      } while (
+        !loginResult[0] &&
+        !loginResult[3] &&
+        iteration < MAX_LOGIN_AUTO_RETRY
+      );
 
       data_s = loginResult[2];
       if (!loginResult[0]) {

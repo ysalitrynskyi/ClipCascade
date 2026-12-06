@@ -6,15 +6,15 @@ import org.springframework.session.security.SpringSessionBackedSessionRegistry;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationProvider;
-import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.session.SessionRegistry;
 import org.springframework.security.core.session.SessionRegistryImpl;
+import org.springframework.security.core.userdetails.UserDetailsPasswordService;
 import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.authentication.logout.SimpleUrlLogoutSuccessHandler;
 import org.springframework.security.web.session.HttpSessionEventPublisher;
 import com.acme.clipcascade.service.BruteForceProtectionService;
@@ -27,20 +27,23 @@ public class SecurityConfiguration {
 	private static final String LOGOUT_LOGIN_ID = SecurityConfiguration.class.getName() + ".logoutLoginId";
 
 	private final UserDetailsService userDetailsService; // <- Spring Security UserDetailsService
-	private final BCryptPasswordEncoder bCryptPasswordEncoder;
+	private final UserDetailsPasswordService userDetailsPasswordService;
+	private final LoginPasswordEncoder loginPasswordEncoder;
 	private final BruteForceProtectionService bruteForceProtectionService;
 	private final FacadeUserService facadeUserService;
 	private final ClipCascadeProperties clipCascadeProperties;
 
 	SecurityConfiguration(
 			UserDetailsService userDetailsService,
-			BCryptPasswordEncoder bCryptPasswordEncoder,
+			UserDetailsPasswordService userDetailsPasswordService,
+			LoginPasswordEncoder loginPasswordEncoder,
 			BruteForceProtectionService bruteForceProtectionService,
 			FacadeUserService facadeUserService,
 			ClipCascadeProperties clipCascadeProperties) {
 
 		this.userDetailsService = userDetailsService;
-		this.bCryptPasswordEncoder = bCryptPasswordEncoder;
+		this.userDetailsPasswordService = userDetailsPasswordService;
+		this.loginPasswordEncoder = loginPasswordEncoder;
 		this.bruteForceProtectionService = bruteForceProtectionService;
 		this.facadeUserService = facadeUserService;
 		this.clipCascadeProperties = clipCascadeProperties;
@@ -104,9 +107,15 @@ public class SecurityConfiguration {
 								"/assets/**")
 						.permitAll() // <- Allow access to these URLs without authentication
 						.anyRequest().authenticated()) // All other requests require authentication
+				// Only sign-in format 2 reaches authentication (docs/LOGIN_FORMAT_2.md).
+				// Added after the CSRF filter, so a forged request is still refused first.
+				.addFilterBefore(new LoginFormatFilter(), UsernamePasswordAuthenticationFilter.class)
 				.formLogin(form -> form
 						.loginPage("/login") // <- custom login URL
-						.failureUrl("/login?error") // <- Where to go if login fails
+						// Carries legacy_password, sent once to move a format 1 account.
+						.authenticationDetailsSource(LoginRequestDetails::new)
+						// Back to /login?error as before; 409 when the account must be moved.
+						.failureHandler(new LoginFailureHandler())
 						.successHandler(
 								new CustomAuthenticationSuccessHandler(
 										bruteForceProtectionService,
@@ -152,9 +161,7 @@ public class SecurityConfiguration {
 
 	@Bean
 	public AuthenticationProvider authenticationProvider() {
-		DaoAuthenticationProvider provider = new DaoAuthenticationProvider();
-		provider.setPasswordEncoder(bCryptPasswordEncoder);
-		provider.setUserDetailsService(userDetailsService);
-		return provider;
+		return new LoginAuthenticationProvider(
+				userDetailsService, userDetailsPasswordService, loginPasswordEncoder);
 	}
 }

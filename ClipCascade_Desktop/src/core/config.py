@@ -62,6 +62,10 @@ class Config:
             # replay old clipboard content. Enable only while some device in
             # the fleet still runs < 3.2.0.
             "allow_legacy_v1": False,
+            # "<server URL>\n<username>" of every account this device has
+            # signed in to with login format 2. Such an account is never moved
+            # again: a server asking for the old format for it is refused.
+            "login_format_2_accounts": [],
         }
         # Secrets exactly as they were found in the DATA file (pre-keyring
         # installs). They are written back verbatim until the keyring holds

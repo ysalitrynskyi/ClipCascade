@@ -20,6 +20,7 @@ import com.acme.clipcascade.model.UserDetailsView;
 import com.acme.clipcascade.model.UserInfo;
 import com.acme.clipcascade.model.Users;
 import com.acme.clipcascade.utils.IpAddressResolver;
+import com.acme.clipcascade.utils.LoginCredential;
 import com.acme.clipcascade.utils.PagingUtility;
 import com.acme.clipcascade.utils.TimeUtility;
 import com.acme.clipcascade.utils.UserValidator;
@@ -50,7 +51,7 @@ public class FacadeUserService {
                 throw new IllegalStateException(
                         "Empty user database. Set CC_INITIAL_ADMIN_PASSWORD before first startup.");
             }
-            if (!UserValidator.isValidPassword(clipCascadeProperties.getInitialAdminPassword())) {
+            if (!UserValidator.isValidRawPassword(clipCascadeProperties.getInitialAdminPassword())) {
                 throw new IllegalStateException("CC_INITIAL_ADMIN_PASSWORD is too weak.");
             }
 
@@ -59,7 +60,7 @@ public class FacadeUserService {
                 throw new IllegalStateException("CC_INITIAL_ADMIN_USERNAME is invalid.");
             }
 
-            userService.doubleHashAndCreateUser(
+            userService.createUserFromRawPassword(
                     initialAdminUsername,
                     clipCascadeProperties.getInitialAdminPassword(),
                     RoleConstants.ADMIN,
@@ -92,10 +93,12 @@ public class FacadeUserService {
             String oldUsername,
             String newUsername,
             String principalUsername,
+            String newCredential,
             SessionService sessionService) {
 
         if (!UserValidator.isValidUsername(oldUsername)
                 || !UserValidator.isValidUsername(newUsername)
+                || !LoginCredential.isCredential(newCredential)
                 || userService.userExists(newUsername)
                 || userInfoService.userExists(newUsername)) {
 
@@ -112,7 +115,7 @@ public class FacadeUserService {
             userInfoService.registerNewUser(userInfo);
         }
 
-        return userService.updateUsername(oldUsername, newUsername);
+        return userService.updateUsername(oldUsername, newUsername, newCredential);
     }
 
     public boolean deleteUser(String username, SessionService sessionService) {
@@ -131,7 +134,7 @@ public class FacadeUserService {
 
     public Users updatePassword(String username, String newPassword, SessionService sessionService) {
         if (!UserValidator.isValidUsername(username)
-                || !UserValidator.isValidPassword(newPassword)) {
+                || !LoginCredential.isCredential(newPassword)) {
 
             return null;
         }

@@ -860,10 +860,11 @@ class _Session:
 class LoginRedirectTests(unittest.TestCase):
     def _login(self, session):
         config = types.SimpleNamespace(data={
-            "server_url": "https://clip.example.com", "username": "u", "password": "p",
+            "server_url": "https://clip.example.com", "username": "u", "password": "a" * 64,
             "ssl_ca_bundle": "",
         })
-        page = types.SimpleNamespace(find=lambda *_, **__: {"value": "csrf-token"})
+        fields = {"_csrf": {"value": "csrf-token"}, "login_format": {"value": "2"}}
+        page = types.SimpleNamespace(find=lambda _tag, attrs: fields.get(attrs["name"]))
         with patch.object(request_module.requests, "Session", lambda: session), patch.object(
             request_module, "BeautifulSoup", lambda *_: page
         ):

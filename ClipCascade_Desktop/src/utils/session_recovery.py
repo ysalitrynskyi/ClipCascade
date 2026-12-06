@@ -2,6 +2,8 @@
 import logging
 import time
 
+from utils.login_credential import is_login_credential
+
 # Seconds between automatic sign-in attempts: quick at first, for a server
 # that was only restarted, then slow, so a server that keeps dropping the
 # session is not sent the password hash in a tight loop.
@@ -25,6 +27,7 @@ SIGNED_OUT_NO_LOGIN = (
     "in again. Clipboard sync is stopped. Quit ClipCascade and start it again "
     "to sign in."
 )
+SIGNED_OUT_INCOMPATIBLE_PREFIX = "The server ended this device's session and it could not sign in again. "
 SIGNED_OUT_REFUSED = (
     "The server ended this device's session and refused the saved password. "
     "Clipboard sync is stopped. Quit ClipCascade and start it again to sign in."
@@ -55,9 +58,9 @@ class SessionRecovery:
 
     def has_saved_login(self):
         data = self.config.data
-        return bool(data.get("username")) and isinstance(data.get("password"), str) and bool(
-            data["password"]
-        )
+        # Only a format 2 credential can sign in. A format 1 digest saved by
+        # an older version is never sent again.
+        return bool(data.get("username")) and is_login_credential(data.get("password"))
 
     def delay(self):
         """Seconds until the next automatic sign-in may be tried."""
@@ -101,6 +104,16 @@ class SessionRecovery:
             self.signed_out = False
             self._refused = False
             return RECOVERED
+        if getattr(self.request_manager, "login_incompatible", False):
+            # The server and this app do not share a sign-in format, or the
+            # server wants the account moved, which needs the typed password.
+            # Trying again with the saved credential cannot succeed.
+            message = getattr(self.request_manager, "login_message", "") or SIGNED_OUT_REFUSED
+            return self._sign_out(
+                f"{SIGNED_OUT_INCOMPATIBLE_PREFIX}{message} Clipboard sync is stopped. "
+                "Quit ClipCascade and start it again to sign in.",
+                interactive,
+            )
         if getattr(self.request_manager, "login_rejected", False):
             if interactive or self._refused:
                 return self._sign_out(SIGNED_OUT_REFUSED, interactive)
