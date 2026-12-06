@@ -5,6 +5,26 @@ What this fork changed, release by release (newest first), and what is still ope
 (2026-07-16) found over-claiming; blockers below were fixed in a follow-up patch. Remaining items
 are honestly **not** "fully done."
 
+## v3.5.1-hardened.4
+
+A separate security review of sign-in format 2 found no bypass, downgrade or credential leak,
+and two low-severity flaws in the move from format 1, both fixed here on the server. The desktop
+apps are unchanged, so v3.5.1-hardened.3 desktops need no update.
+
+- An account moves to format 2 only when its username was submitted exactly as stored. Spring
+  Security trims the username before it looks the account up, while every client derives the
+  credential from the name as typed. A move started with `alice ` therefore stored a credential
+  that only `alice ` could match, and every device typing `alice` was locked out until an
+  administrator set a new password. Such a move is now refused like a wrong password.
+- The move is written only if the stored password is still the value that was checked. Before,
+  a password that an administrator set while a sign-in was being checked was silently replaced.
+- Android: the username field no longer autocorrects or spell-checks, like the web pages, so the
+  keyboard does not add the trailing space that set off the first flaw.
+- Tests: a move with a padded username (trailing space, leading space, trailing tab) is refused
+  and leaves the account in format 1, which then moves normally; a move after the stored value
+  changed fails and keeps that value. Both tests fail without the fix. Server 130 tests and
+  mobile 603 pass.
+
 ## v3.5.1-hardened.3
 
 Fixes the last high finding of the 2026-12-04 review: the login credential and the clipboard
