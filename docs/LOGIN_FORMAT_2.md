@@ -1,7 +1,7 @@
 # Login format 2: a login credential the encryption key cannot be derived from
 
-Status: implemented. It closes the gap that made the end-to-end key only as strong as the
-login password against a hostile server.
+Status: implemented. The server no longer receives a fast, unsalted hash of the password the
+clipboard key is derived from.
 
 ## The problem with format 1
 
@@ -126,13 +126,13 @@ encryption.
   credential itself from the raw value, once, at first start).
 - The routes that take a new password accept only a format 2 credential (64 lowercase hex
   characters) and refuse a SHA3 digest with `400`, so no new format 1 account can appear.
-- A failed sign-in leaves nothing in the session. Spring Security 6.5's default failure
-  handler stores the exception in the session, and since 6.5 that exception carries the failed
+- A failed sign-in leaves nothing in the session. The default failure handler stores the
+  exception in the session, and since Spring Security 6.5 that exception carries the failed
   request, password field included; with persistent sessions it was written to the database and
-  stayed after the next successful sign-in. This affects Spring Security 6.5 and later, which
-  this branch uses (6.4 did not keep the request). The failure handler no longer stores the exception, a successful
-  sign-in removes one left in its session, and a server with persistent sessions deletes all
-  such records when it starts.
+  stayed after the next successful sign-in. This affects builds on Spring Boot 3.5 (Spring
+  Security 6.5); v3.5.1 was on Spring Boot 3.4 and did not keep the request. The failure
+  handler no longer stores the exception, a successful sign-in removes one left in its session,
+  and a server with persistent sessions deletes all such records when it starts.
 
 ## The login protocol
 

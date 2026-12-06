@@ -11,7 +11,7 @@ mobile app settings stay on each device.
 | Data | Where | Migrates? |
 |------|--------|-----------|
 | Users, passwords (bcrypt), server config in DB | Docker volume `/database` | **Yes**, with the same volume and the same H2 password |
-| Login sessions | Server memory | **No.** Clients with a saved login sign in again by themselves |
+| Login sessions | Server memory | **No.** Each client signs in again once with the typed password, which moves the account to sign-in format 2 |
 | Desktop `DATA` / keyring secrets | Each PC | **Yes** (local) |
 | Mobile AsyncStorage / Keychain | Each phone | **Yes** (local) |
 | Container env (message size, P2P, etc.) | Old compose file | Copy into the new `.env` |
@@ -111,10 +111,12 @@ docker logs clipcascade --tail 80
 - Install desktop and Android clients built from this branch on every device. If Android will
   not install your APK over the upstream app (a different signing key), uninstall the upstream
   app first and sign in again.
-- A desktop upgraded from upstream keeps its saved login: its secrets move into the operating
-  system's keyring on first start.
-- After the server restart, clients with a saved login sign in again by themselves; a client
-  without one shows that it is signed out.
+- A desktop upgraded from upstream moves its secrets into the operating system's keyring on
+  first start. Its saved login is in the old sign-in format, so it is dropped and the app asks
+  for the password.
+- After the server restart, sign in once on each client with the password. The first such
+  sign-in moves the account to sign-in format 2 ([`LOGIN_FORMAT_2.md`](LOGIN_FORMAT_2.md)); from
+  then on, clients with a saved login sign in again by themselves.
 - Keep client encryption on, with a long random password (see
   [what the server learns from your password](../SECURITY_SELF_HOST.md#what-the-server-learns-from-your-password)).
 

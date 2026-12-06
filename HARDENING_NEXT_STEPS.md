@@ -205,6 +205,7 @@ v3.5.1.
   from, so a hostile server can guess the password offline and then decrypt everything
   ([`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md#what-the-server-learns-from-your-password)).
   Separate derivations for the login and the key are the first of the next steps below.
+  (Done since: see Sign-in format 2 above.)
 - In P2S mode, a DATA file copied to a second desktop gives both desktops one device id, and
   each drops the other's messages as its own.
 - There is no tested procedure for rotating the H2 database's file and user passwords, so a
