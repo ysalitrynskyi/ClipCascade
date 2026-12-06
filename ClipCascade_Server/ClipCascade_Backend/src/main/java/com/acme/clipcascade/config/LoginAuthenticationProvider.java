@@ -18,6 +18,10 @@ import org.springframework.security.core.userdetails.UserDetailsService;
  * legacy_password, and when that matches, Spring Security's password upgrade
  * step stores the encoded format 2 credential in place of the old value
  * (LoginPasswordEncoder.upgradeEncoding is true only for format 1 values).
+ * The username salts that credential, so an account moves only when it was
+ * submitted exactly as stored: the login filter trims it before the lookup,
+ * and a credential derived from a padded name would lock out every device
+ * that types the real one.
  *
  * The lockout checks run before this, so every attempt counts, including the
  * one answered with an upgrade request.
@@ -55,13 +59,13 @@ public class LoginAuthenticationProvider extends DaoAuthenticationProvider {
             return;
         }
 
-        String legacy = authentication.getDetails() instanceof LoginRequestDetails details
-                ? details.getLegacyPassword()
-                : null;
+        LoginRequestDetails details = authentication.getDetails() instanceof LoginRequestDetails d ? d : null;
+        String legacy = details != null ? details.getLegacyPassword() : null;
         if (legacy == null) {
             throw new LoginUpgradeRequiredException();
         }
-        if (!encoder.matchesLegacy(legacy, stored)) {
+        if (!encoder.matchesLegacy(legacy, stored)
+                || !user.getUsername().equals(details.getSubmittedUsername())) {
             throw badCredentials();
         }
         // Proven: createSuccessAuthentication stores the format 2 credential.

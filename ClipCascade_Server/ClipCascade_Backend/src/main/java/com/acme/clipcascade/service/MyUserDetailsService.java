@@ -2,6 +2,7 @@ package com.acme.clipcascade.service;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsPasswordService;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -39,18 +40,22 @@ public class MyUserDetailsService implements UserDetailsService, UserDetailsPass
 
     /**
      * Stores the encoded format 2 credential of an account that has just
-     * proven its format 1 password (docs/LOGIN_FORMAT_2.md).
+     * proven its format 1 password (docs/LOGIN_FORMAT_2.md), but only if the
+     * stored value is still the one that was checked. If it changed in the
+     * meantime (an administrator set a new password, or another sign-in moved
+     * the account first), that value is kept and this sign-in fails.
      */
     @Override
     public UserDetails updatePassword(UserDetails user, String newPassword) {
-        return userRepo.findById(user.getUsername())
-                .map(stored -> {
-                    stored.setPassword(newPassword);
-                    Users saved = userRepo.save(stored);
-                    logger.info("Moved account {} to sign-in format 2", saved.getUsername());
-                    return (UserDetails) new UserPrincipal(saved, bruteForceProtectionService);
-                })
+        if (userRepo.replacePasswordIfUnchanged(user.getUsername(), user.getPassword(), newPassword) != 1) {
+            logger.warn("Did not move account {} to sign-in format 2: its password changed during the sign-in",
+                    user.getUsername());
+            throw new BadCredentialsException("Bad credentials");
+        }
+        logger.info("Moved account {} to sign-in format 2", user.getUsername());
+        Users saved = userRepo.findById(user.getUsername())
                 .orElseThrow(() -> new UsernameNotFoundException("User not found: " + user.getUsername()));
+        return new UserPrincipal(saved, bruteForceProtectionService);
     }
 
 }
