@@ -1368,6 +1368,8 @@ export default function App() {
               value={data.username}
               onChangeText={text => handleInputChange('username', text)}
               autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
             />
           </View>
           <View style={styles.row}>
