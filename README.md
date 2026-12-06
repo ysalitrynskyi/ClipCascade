@@ -1217,21 +1217,23 @@ Device preferences save as you change them, without requiring a successful login
 
 When encryption is enabled, clipboard data is encrypted directly on the client devices with AES-256-GCM. The server never receives the encryption key.
 
-> **The key is only as strong as your password, and the server sees a fast hash of it.** At
-> login the client sends the server an unsalted SHA3-512 hash of your password, and the key is
-> derived from that same password (PBKDF2-SHA256, 664,937 rounds by default, salted with your
-> username, the password and the optional encryption salt). Whoever runs or compromises the
-> server, or can read the login request, can therefore test password guesses offline at SHA3
-> speed, skipping the PBKDF2 cost, and a guessed password decrypts everything they recorded.
-> There is no forward secrecy. Run your own server and use a long random password (five or more
-> random words, or 20 or more random characters). Details:
-> [`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md#what-the-server-learns-from-your-password).
+> **The key is only as strong as your password.** The key is derived from your password
+> (PBKDF2-SHA256, 664,937 rounds by default, salted with your username, the password and the
+> optional encryption salt). At sign-in the client sends the server a separate credential from
+> the same password (PBKDF2-SHA256, 664,937 rounds, salted with your username), which does not
+> lead to the key. Whoever runs or compromises the server, or can read the sign-in request, can
+> still test password guesses offline at that cost, and a guessed password decrypts everything
+> they recorded. There is no forward secrecy. Run your own server and use a long random password
+> (five or more random words, or 20 or more random characters). Before sign-in format 2 the
+> client sent an unsalted SHA3-512 hash of the password, which made guessing far cheaper.
+> Details: [`SECURITY_SELF_HOST.md`](SECURITY_SELF_HOST.md#what-the-server-learns-from-your-password)
+> and [`docs/LOGIN_FORMAT_2.md`](docs/LOGIN_FORMAT_2.md).
 
 Enabling the encryption option is all that's needed to activate encryption by default. However, advanced users have the option to further customize the encryption process by adjusting the following parameters:
 
 - **Encryption salt**: An optional string used as an additional input in the hashing process. It is never sent to the server, so a long random salt (not a guessable word like `"myCustomSalt123"`), set identically on every device, keeps the key out of reach of a server that recovers your password.
   
-- **Key derivation iterations**: An integer that specifies the number of hashing iterations. Increasing the number of iterations strengthens encryption by making it more computationally demanding. You can increase the default value of 664,937 to a higher number, such as 1,000,000, to boost security.
+- **Key derivation iterations**: An integer that specifies the number of hashing iterations. Increasing the number of iterations strengthens encryption by making it more computationally demanding. You can increase the default value of 664,937 to a higher number, such as 1,000,000, to boost security. The sign-in credential always uses 664,937, so a higher count does not slow down guessing by whoever sees your sign-ins; only the encryption salt above protects the key from them.
 
 It is crucial to ensure the same **encryption salt** and **key derivation iterations** are used across all client devices to maintain compatibility.
 

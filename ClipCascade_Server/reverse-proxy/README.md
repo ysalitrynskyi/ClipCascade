@@ -269,7 +269,7 @@ Do not use an HTTP upstream with NPM's scheme set to HTTPS.
 ## Verify login and the live connection
 
 Loading the login page only tests one part of the connection. This checker follows
-the native-client sequence: CSRF page → password digest → session verification →
+the native-client sequence: CSRF page → login credential → session verification →
 server mode → authenticated WebSocket → STOMP or P2P initialization.
 
 ```sh
@@ -279,7 +279,7 @@ python -m pip install -r requirements.txt
 python check_connection.py https://clipboard.example.com --username alice
 ```
 
-It prompts for your password; it does not save/print passwords, digests, cookies,
+It prompts for your password; it does not save/print passwords, login credentials, cookies,
 or raw HTTP headers. It refuses redirects that change the public scheme, hostname,
 or port, rather than following a broken HTTP redirect silently.
 
